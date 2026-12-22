@@ -1,0 +1,139 @@
+package io.github.movistt.onyx
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.KeyguardManager
+import android.app.role.RoleManager
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.*
+import android.content.pm.LauncherApps
+import android.content.pm.ShortcutInfo
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalView
+import kotlin.math.ceil
+
+private const val CONFIGURE = 71
+
+class MainActivity : ComponentActivity() {
+    private val store get() = (application as OnyxApp).store
+    private var ui: Ui? = null
+    var isVisible = false; private set
+
+    private var photoFor = -1L
+    private var pending = 0
+    private var pendingPage = 0
+
+    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { if (photoFor < 0) store.photoWall(u) else store.photoFor(photoFor, u) } }
+    private val bind = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == Activity.RESULT_OK) configure() else dropPending() }
+    private val simple = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_SCREEN_OFF) store.armed = true else rain() }
+    }
+    private fun rain() { if (store.armed && isVisible && !getSystemService(KeyguardManager::class.java).isKeyguardLocked) store.introTick++ }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        window.isNavigationBarContrastEnforced = false
+        b?.let { photoFor = it.getLong("photoFor", -1); pending = it.getInt("pending"); pendingPage = it.getInt("page") }
+        registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) })
+        setContent {
+            val scope = rememberCoroutineScope()
+            val view = LocalView.current
+            HomeScreen(remember { Ui(store, this, scope, view).also { ui = it } })
+        }
+    }
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putLong("photoFor", photoFor); o.putInt("pending", pending); o.putInt("page", pendingPage) }
+    override fun onStart() { super.onStart(); isVisible = true; store.start(); ui?.clearFog() }
+    override fun onResume() { super.onResume(); rain() }
+    override fun onStop() { super.onStop(); isVisible = false; store.stop() }
+    override fun onDestroy() { unregisterReceiver(screen); super.onDestroy() }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); if (i.hasCategory(Intent.CATEGORY_HOME) && isVisible) store.homeTick++ }
+
+    // ---------- Öffnen. Gibt false zurück, wenn nichts Passendes installiert ist.
+
+    private fun fog(): Bundle = ActivityOptions.makeCustomAnimation(this, R.anim.fog_in, R.anim.fog_out).toBundle()
+    fun open(i: Intent): Boolean = try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), fog()); true } catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false }
+    fun openApp(a: AppInfo, from: Rect?): Boolean = try {
+        store.launcher.startMainActivity(a.info.componentName, a.info.user, from?.let { android.graphics.Rect(it.left.toInt(), it.top.toInt(), it.right.toInt(), it.bottom.toInt()) }, fog()); true
+    } catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false } catch (_: IllegalStateException) { false }
+    fun openClock() = open(Intent(AlarmClock.ACTION_SHOW_ALARMS)) || byGlyph("clock")
+    fun openCalendar() = open(Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI.buildUpon().appendPath("time").appendPath(System.currentTimeMillis().toString()).build())) || byGlyph("calendar-dots")
+    fun openBattery() = open(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) || open(Intent(Settings.ACTION_SETTINGS))
+    private fun byGlyph(g: String) = store.apps.firstOrNull { glyphFor(it.pkg, it.label) == g }?.let { openApp(it, null) } ?: false
+    fun web(q: String) = open(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager_QUERY, q)) || open(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))
+    fun appInfo(a: AppInfo) = runCatching { store.launcher.startAppDetailsActivity(a.info.componentName, a.info.user, null, null) }.isSuccess
+    fun uninstall(a: AppInfo) = open(Intent(Intent.ACTION_DELETE, Uri.fromParts("package", a.pkg, null)).putExtra(Intent.EXTRA_USER, a.info.user))
+    fun ownInfo() = open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    fun musicSettings() = open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, MusicAccess::class.java).flattenToString())) || open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+
+    fun shortcuts(a: AppInfo): List<ShortcutInfo> = runCatching {
+        if (!store.launcher.hasShortcutHostPermission()) emptyList()
+        else store.launcher.getShortcuts(LauncherApps.ShortcutQuery().setPackage(a.pkg).setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST), a.info.user).orEmpty()
+            .filter { it.isEnabled && (it.activity == null || it.activity == a.info.componentName) }.sortedBy { it.rank }.take(4)
+    }.getOrDefault(emptyList())
+    fun openShortcut(s: ShortcutInfo): Boolean = runCatching { store.launcher.startShortcut(s, null, fog()) }.isSuccess
+
+    fun askDefault() {
+        val r = getSystemService(RoleManager::class.java)
+        if (r.isRoleAvailable(RoleManager.ROLE_HOME) && !r.isRoleHeld(RoleManager.ROLE_HOME)) simple.launch(r.createRequestRoleIntent(RoleManager.ROLE_HOME)) else open(Intent(Settings.ACTION_HOME_SETTINGS))
+    }
+    fun pickPhoto(id: Long = -1) { photoFor = id; photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+
+    @SuppressLint("WrongConstant")
+    fun notifications() { runCatching { Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(getSystemService("statusbar")) } }
+
+    // ---------- Fremde Widgets: erlauben, einrichten, ablegen
+
+    fun addForeign(info: AppWidgetProviderInfo, page: Int) {
+        pending = store.host.allocateAppWidgetId()
+        pendingPage = page
+        if (store.widgets.bindAppWidgetIdIfAllowed(pending, info.profile, info.provider, null)) configure()
+        else bind.launch(Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending).putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider).putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile))
+    }
+    private fun configure() {
+        val info = store.widgets.getAppWidgetInfo(pending) ?: return dropPending()
+        val optional = info.widgetFeatures.let { it and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL != 0 && it and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0 }
+        if (info.configure == null || optional) return place()
+        try { store.host.startAppWidgetConfigureActivityForResult(this, pending, 0, CONFIGURE, null) } catch (_: Exception) { dropPending() }
+    }
+    fun reconfigure(wid: Int) { runCatching { store.host.startAppWidgetConfigureActivityForResult(this, wid, 0, CONFIGURE + 1, null) } }
+    private fun place() {
+        val info = store.widgets.getAppWidgetInfo(pending) ?: return dropPending()
+        val (w, h) = cells(info)
+        val p = store.addWidget(pendingPage, Kind.EXT, w, h, wid = pending)
+        pending = 0
+        ui?.go(p)
+    }
+    private fun dropPending() { if (pending != 0) store.host.deleteAppWidgetId(pending); pending = 0 }
+    fun cells(i: AppWidgetProviderInfo): Pair<Int, Int> {
+        val d = resources.displayMetrics.density
+        fun n(target: Int, min: Int, step: Int, most: Int) = (if (target > 0) target else ceil(min / d / step).toInt()).coerceIn(1, most)
+        return n(i.targetCellWidth, i.minWidth, 85, COLS) to n(i.targetCellHeight, i.minHeight, 100, ROWS)
+    }
+
+    @Deprecated("AppWidgetHost kennt nur diesen Weg")
+    override fun onActivityResult(q: Int, r: Int, d: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(q, r, d)
+        if (q == CONFIGURE) if (r == RESULT_OK) place() else dropPending()
+    }
+}
+
+private const val SearchManager_QUERY = android.app.SearchManager.QUERY

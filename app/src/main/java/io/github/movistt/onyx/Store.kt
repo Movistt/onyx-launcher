@@ -1,0 +1,366 @@
+package io.github.movistt.onyx
+
+import android.app.AlarmManager
+import android.app.Application
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.content.*
+import android.content.pm.LauncherActivityInfo
+import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.*
+import android.provider.MediaStore
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.Collator
+import java.util.Calendar
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
+
+class OnyxApp : Application() {
+    val store by lazy { Store(this) }
+}
+
+/** Leer: Android gibt laufende Medien nur an Apps mit diesem Zugriff heraus. */
+class MusicAccess : NotificationListenerService()
+
+class AppInfo(val key: String, val pkg: String, val label: String, val info: LauncherActivityInfo)
+class Weather(val temp: Int, val code: Int, val day: Boolean, val max: Int, val min: Int, val at: Long)
+class City(val name: String, val detail: String, val lat: Double, val lon: Double)
+class Song(val title: String, val artist: String, val art: ImageBitmap?, val playing: Boolean, val pos: Long, val len: Long, val at: Long, val speed: Float)
+
+enum class Own(val label: String, val wide: Boolean = false) {
+    TALL("Uhr: Groß", true), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
+    DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
+    val w get() = if (wide) 4 else 2
+}
+
+class Store(val ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("onyx", Context.MODE_PRIVATE)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val launcher: LauncherApps = ctx.getSystemService(LauncherApps::class.java)
+    val widgets: AppWidgetManager = AppWidgetManager.getInstance(ctx)
+    val host = AppWidgetHost(ctx, 1907)
+
+    var apps by mutableStateOf<List<AppInfo>>(emptyList()); private set
+    var items by mutableStateOf(readItems()); private set
+    var names by mutableStateOf(readMap("names")); private set
+    var glyphs by mutableStateOf(readMap("glyphs")); private set
+    var hidden by mutableStateOf(prefs.getStringSet("hidden", emptySet())!!.toSet()); private set
+    private var counts by mutableStateOf(readMap("counts"))
+    var clear by mutableFloatStateOf(prefs.getFloat("clear", .65f)); private set
+    var showNames by mutableStateOf(prefs.getBoolean("showNames", false)); private set
+    var wallName by mutableStateOf(prefs.getString("wall", "Nacht")!!); private set
+    var hint by mutableStateOf(prefs.getBoolean("hint", true)); private set
+    var wall by mutableStateOf<Wall?>(null); private set
+    var iconTick by mutableIntStateOf(0); private set
+
+    var now by mutableStateOf(Calendar.getInstance()); private set
+    var battery by mutableIntStateOf(100); private set
+    var charging by mutableStateOf(false); private set
+    var alarm by mutableStateOf<String?>(null); private set
+    var city by mutableStateOf(prefs.getString("city", null)?.let { JSONObject(it) }?.let { City(it.getString("name"), "", it.getDouble("lat"), it.getDouble("lon")) }); private set
+    var weather by mutableStateOf(prefs.getString("weather", null)?.let { JSONObject(it) }?.let { Weather(it.getInt("t"), it.getInt("c"), it.getBoolean("d"), it.getInt("max"), it.getInt("min"), it.getLong("at")) }); private set
+    var song by mutableStateOf<Song?>(null); private set
+    var musicOk by mutableStateOf(false); private set
+    var isDefault by mutableStateOf(true); private set
+
+    /** Zählt hoch, wenn die Home-Taste gedrückt wird. */
+    var homeTick by mutableIntStateOf(0)
+    var introTick by mutableIntStateOf(0)
+    /** Bildschirm war aus: Icons warten oben auf ihre Animation. */
+    var armed by mutableStateOf(false)
+
+    private val icons = ConcurrentHashMap<String, ImageBitmap>()
+    private var player: MediaController? = null
+    private var weatherJob: Job? = null
+
+    init {
+        Glyphs.load(ctx)
+        launcher.registerCallback(object : LauncherApps.Callback() {
+            override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
+            override fun onPackageAdded(p: String, u: UserHandle) = refreshApps()
+            override fun onPackageChanged(p: String, u: UserHandle) { icons.clear(); iconTick++; refreshApps() }
+            override fun onPackagesAvailable(p: Array<out String>, u: UserHandle, r: Boolean) = refreshApps()
+            override fun onPackagesUnavailable(p: Array<out String>, u: UserHandle, r: Boolean) = refreshApps()
+        }, Handler(Looper.getMainLooper()))
+        refreshApps()
+    }
+
+    // ---------- Apps
+
+    private fun refreshApps() {
+        scope.launch {
+            val um = ctx.getSystemService(UserManager::class.java)
+            val list = withContext(Dispatchers.IO) {
+                val order = Collator.getInstance(Locale.GERMAN)
+                launcher.profiles.flatMap { u ->
+                    val serial = um.getSerialNumberForUser(u)
+                    runCatching { launcher.getActivityList(null, u) }.getOrDefault(emptyList()).map { AppInfo("${it.componentName.flattenToShortString()}#$serial", it.componentName.packageName, german(it), it) }
+                }.filter { it.pkg != ctx.packageName }.sortedWith { a, b -> order.compare(a.label, b.label) }
+            }
+            apps = list
+            if (list.isNotEmpty() && !prefs.getBoolean("seeded", false)) seed()
+        }
+    }
+
+    /** App-Name auf Deutsch, auch wenn das Handy auf eine andere Sprache gestellt ist. */
+    private fun german(i: LauncherActivityInfo): String = runCatching {
+        val pm = ctx.packageManager
+        val a = pm.getActivityInfo(i.componentName, 0)
+        val res = if (a.labelRes != 0) a.labelRes else a.applicationInfo.labelRes
+        val conf = android.content.res.Configuration(ctx.resources.configuration).apply { setLocale(Locale.GERMAN) }
+        ctx.createPackageContext(i.componentName.packageName, 0).createConfigurationContext(conf).getString(res)
+    }.getOrDefault("").ifBlank { i.label.toString() }
+
+    fun app(key: String): AppInfo? = apps.firstOrNull { it.key == key } ?: apps.firstOrNull { it.pkg == key.substringBefore('/') && it.key.substringAfter('#') == key.substringAfter('#') }
+    fun nameOf(a: AppInfo) = names[a.key] ?: a.label
+    fun glyphOf(a: AppInfo): String? = glyphs[a.key]?.ifEmpty { null }
+    fun cachedIcon(a: AppInfo) = icons[a.key]
+    fun loadIcon(a: AppInfo): ImageBitmap = icons.getOrPut(a.key) { logo(a.info.getIcon(640)).asImageBitmap() }
+
+    /** Erster Start: Uhr, Kalender und ein Dock mit den Standard-Apps des Handys. */
+    private fun seed() {
+        fun find(i: Intent) = ctx.packageManager.resolveActivity(i, 0)?.activityInfo?.packageName?.let { p -> apps.firstOrNull { it.pkg == p } }
+        val dock = listOf(
+            find(Intent(Intent.ACTION_DIAL)),
+            find(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))),
+            find(Intent(MediaStore.ACTION_IMAGE_CAPTURE)) ?: find(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) ?: apps.firstOrNull { glyphFor(it.pkg, it.label) == "camera" },
+            find(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)) ?: apps.firstOrNull { glyphFor(it.pkg, it.label) in setOf("google-chrome-logo", "compass") },
+        )
+        update(listOf(Item(1, Kind.OWN, 0, 0, 0, 4, 2, key = Own.TALL.name), Item(2, Kind.OWN, 0, 2, 0, 2, 2, key = Own.CAL.name), Item(3, Kind.OWN, 0, 2, 2, 2, 2, key = Own.WEATHER.name)) +
+            dock.withIndex().filter { it.value != null }.distinctBy { it.value!!.key }.map { (i, a) -> Item(10L + i, Kind.APP, -1, 0, i, key = a!!.key) })
+        prefs.edit().putBoolean("seeded", true).apply()
+    }
+
+    private fun dropPackage(pkg: String) {
+        val gone = { k: String -> k.substringBefore('/') == pkg }
+        update(items.filterNot { it.kind == Kind.APP && gone(it.key) }.map { if (it.kind == Kind.FOLDER) it.copy(kids = it.kids.filterNot(gone)) else it })
+    }
+
+    val onHome: Set<String> get() = items.flatMap { if (it.kind == Kind.FOLDER) it.kids else if (it.kind == Kind.APP) listOf(it.key) else emptyList() }.toSet()
+
+    /** Die drei Apps, die am häufigsten über die Suche geöffnet werden und nicht auf dem Start liegen. */
+    fun often(): List<AppInfo> {
+        val home = onHome
+        return apps.filter { it.key !in home && it.key !in hidden && (counts[it.key]?.toIntOrNull() ?: 0) > 0 }.sortedByDescending { counts[it.key]!!.toInt() }.take(3)
+    }
+    fun count(key: String) { counts = counts + (key to ((counts[key]?.toIntOrNull() ?: 0) + 1).toString()); saveMap("counts", counts) }
+    fun rename(key: String, n: String) { names = if (n.isBlank()) names - key else names + (key to n.trim()); saveMap("names", names) }
+    fun setGlyph(key: String, g: String?) { glyphs = if (g == null) glyphs - key else glyphs + (key to g); saveMap("glyphs", glyphs) }
+    fun hide(key: String, on: Boolean) {
+        hidden = if (on) hidden + key else hidden - key
+        prefs.edit().putStringSet("hidden", hidden).apply()
+        if (on) takeOff(setOf(key))
+    }
+
+    // ---------- Start
+
+    val pages: Int get() = maxOf(1, (items.maxOfOrNull { it.page } ?: 0) + 1)
+
+    fun update(l: List<Item>) {
+        // Ordner mit nur einer App lösen sich auf, leere verschwinden
+        val clean = l.mapNotNull { if (it.kind != Kind.FOLDER) it else when (it.kids.size) { 0 -> null; 1 -> it.copy(kind = Kind.APP, key = it.kids[0], kids = emptyList(), name = "", glyph = ""); else -> it } }.compact()
+        val lost = items.filter { o -> o.kind == Kind.EXT && clean.none { it.wid == o.wid } }
+        items = clean
+        lost.forEach { host.deleteAppWidgetId(it.wid) }
+        prefs.edit().putString("items", JSONArray(clean.map { i ->
+            JSONObject().put("id", i.id).put("kind", i.kind.name).put("p", i.page).put("r", i.r).put("c", i.c).put("w", i.w).put("h", i.h)
+                .put("key", i.key).put("kids", JSONArray(i.kids)).put("name", i.name).put("glyph", i.glyph).put("wid", i.wid)
+        }).toString()).apply()
+    }
+
+    private fun readItems(): List<Item> = runCatching {
+        val a = JSONArray(prefs.getString("items", "[]"))
+        List(a.length()) { n -> a.getJSONObject(n).let { o ->
+            val k = o.getJSONArray("kids")
+            Item(o.getLong("id"), Kind.valueOf(o.getString("kind")), o.getInt("p"), o.getInt("r"), o.getInt("c"), o.getInt("w"), o.getInt("h"), o.getString("key"), List(k.length()) { k.getString(it) }, o.getString("name"), o.getString("glyph"), o.getInt("wid"))
+        } }
+    }.getOrDefault(emptyList())
+
+    fun newId() = (items.maxOfOrNull { it.id } ?: 100L).coerceAtLeast(100L) + 1
+
+    /** Legt Apps der Reihe nach auf die nächsten freien Felder. Gibt die Seite der letzten zurück. */
+    fun addApps(keys: List<String>, page: Int): Int {
+        var l = items
+        var last = page
+        for (k in keys) { val (p, r, c) = l.free(page, 1, 1); l = l + Item((l.maxOfOrNull { it.id } ?: 100L) + 1, Kind.APP, p, r, c, key = k); last = p }
+        update(l)
+        return last.coerceAtMost(pages - 1)
+    }
+    fun addWidget(page: Int, kind: Kind, w: Int, h: Int, key: String = "", wid: Int = 0): Int {
+        val (p, r, c) = items.free(page, w, h)
+        update(items + Item(newId(), kind, p, r, c, w, h, key = key, wid = wid))
+        return p.coerceAtMost(pages - 1)
+    }
+    fun takeOff(keys: Set<String>) = update(items.filterNot { it.kind == Kind.APP && it.key in keys }.map { if (it.kind == Kind.FOLDER) it.copy(kids = it.kids - keys) else it })
+    fun remove(ids: Set<Long>) = update(items.filterNot { it.id in ids })
+    fun replace(i: Item) = update(items.map { if (it.id == i.id) i else it })
+
+    fun merge(ids: Collection<Long>, at: Item) {
+        val l = ids.mapNotNull { id -> items.firstOrNull { it.id == id } }.filter { it.kind == Kind.APP || it.kind == Kind.FOLDER }
+        val into = l.firstOrNull { it.kind == Kind.FOLDER }
+        update(items.filterNot { it.id in ids } + Item(at.id, Kind.FOLDER, at.page, at.r, at.c, kids = l.flatMap { if (it.kind == Kind.FOLDER) it.kids else listOf(it.key) }.distinct(), name = into?.name ?: "Ordner", glyph = into?.glyph ?: "folder-open"))
+    }
+    fun dissolve(f: Item) { update(items - f); addApps(f.kids, maxOf(0, f.page).coerceAtMost(pages - 1)) }
+    fun moveTo(ids: Set<Long>, page: Int): Int {
+        var l = items.filterNot { it.id in ids }
+        var last = page
+        items.filter { it.id in ids }.forEach { i -> val (p, r, c) = l.free(page, 1, 1); l = l + i.copy(page = p, r = r, c = c); last = p }
+        update(l)
+        return last.coerceAtMost(pages - 1)
+    }
+
+    /** Nächster Uhr-Stil. Die breite Uhr sucht sich bei Platzmangel ein freies Feld. */
+    fun nextClock(i: Item) {
+        val next = when (Own.valueOf(i.key)) { Own.TALL -> Own.CLOCK; Own.CLOCK -> Own.WORDS; else -> Own.TALL }
+        val rest = items - i
+        val (p, r, c) = if (rest.fits(i.page, i.r, i.c, next.w, 2)) Triple(i.page, i.r, i.c) else if (rest.fits(i.page, i.r, 0, next.w, 2)) Triple(i.page, i.r, 0) else rest.free(i.page, next.w, 2)
+        update(rest + i.copy(key = next.name, w = next.w, page = p, r = r, c = c))
+    }
+
+    // ---------- Einstellungen
+
+    fun changeClear(v: Float) { clear = v; prefs.edit().putFloat("clear", v).apply() }
+    fun changeNames(v: Boolean) { showNames = v; prefs.edit().putBoolean("showNames", v).apply() }
+    fun hintDone() { hint = false; prefs.edit().putBoolean("hint", false).apply() }
+
+    private var size = 0 to 0
+    private var wallJob: Job? = null
+    fun screen(w: Int, h: Int) { if (w > 0 && h > 0 && size != w to h) { size = w to h; loadWall() } }
+    fun changeWall(n: String) { wallName = n; prefs.edit().putString("wall", n).apply(); loadWall() }
+    private fun loadWall() {
+        val (w, h) = size
+        val n = wallName
+        wallJob?.cancel()
+        wallJob = scope.launch { wall = withContext(Dispatchers.Default) { Walls.load(ctx, n, w, h) } }
+    }
+    fun photoWall(u: Uri) = scope.launch { if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, Walls.photoFile(ctx), true) }) changeWall("Foto") }
+    fun photoFor(id: Long, u: Uri) = scope.launch {
+        val f = File(ctx.filesDir, "photo_${id}_${System.currentTimeMillis()}.jpg")
+        if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, f, false) }) items.firstOrNull { it.id == id }?.let { o ->
+            if (o.name.isNotEmpty()) File(ctx.filesDir, o.name).delete()
+            replace(o.copy(name = f.name))
+        }
+    }
+
+    // ---------- Uhr, Akku, Wecker, Musik, Wetter
+
+    private val clockRx = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { tick() } }
+    private val batteryRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            battery = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 100) * 100 / scale
+            charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        }
+    }
+    private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { pick(it) }
+    private val playerCb = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(s: PlaybackState?) = readSong()
+        override fun onMetadataChanged(m: MediaMetadata?) = readSong()
+        override fun onSessionDestroyed() { player = null; readSong() }
+    }
+
+    fun start() {
+        tick()
+        ctx.registerReceiver(clockRx, IntentFilter().apply { addAction(Intent.ACTION_TIME_TICK); addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_DATE_CHANGED) })
+        ctx.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        runCatching { host.startListening() }
+        isDefault = ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName == ctx.packageName
+        val me = ComponentName(ctx, MusicAccess::class.java)
+        musicOk = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners").orEmpty().split(':').any { ComponentName.unflattenFromString(it) == me }
+        if (musicOk) runCatching {
+            val m = ctx.getSystemService(MediaSessionManager::class.java)
+            m.addOnActiveSessionsChangedListener(sessions, me)
+            pick(m.getActiveSessions(me))
+        }
+    }
+    fun stop() {
+        runCatching { ctx.unregisterReceiver(clockRx) }
+        runCatching { ctx.unregisterReceiver(batteryRx) }
+        runCatching { host.stopListening() }
+        runCatching { ctx.getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(sessions) }
+        player?.unregisterCallback(playerCb)
+        player = null
+    }
+    private fun tick() {
+        now = Calendar.getInstance()
+        alarm = ctx.getSystemService(AlarmManager::class.java).nextAlarmClock?.triggerTime?.takeIf { it - System.currentTimeMillis() < 86_400_000 }?.let { t -> Calendar.getInstance().apply { timeInMillis = t }.let { "%d:%02d".format(it[Calendar.HOUR_OF_DAY], it[Calendar.MINUTE]) } }
+        refreshWeather()
+    }
+
+    private fun pick(l: List<MediaController>?) {
+        player?.unregisterCallback(playerCb)
+        player = l?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: l?.firstOrNull { it.metadata != null }
+        player?.registerCallback(playerCb)
+        readSong()
+    }
+    private var artOf: Bitmap? = null
+    private var art: ImageBitmap? = null
+    private fun readSong() {
+        val m = player?.metadata
+        val s = player?.playbackState
+        song = if (m == null) null else {
+            val b = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            if (b !== artOf) { artOf = b; art = b?.asImageBitmap() }
+            Song(m.getString(MediaMetadata.METADATA_KEY_TITLE) ?: m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Ohne Titel", m.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(), art,
+                s?.state == PlaybackState.STATE_PLAYING, s?.position ?: 0, m.getLong(MediaMetadata.METADATA_KEY_DURATION), s?.lastPositionUpdateTime ?: 0, s?.playbackSpeed ?: 1f)
+        }
+    }
+    fun music(step: Int) = player?.transportControls?.run { when { step < 0 -> skipToPrevious(); step > 0 -> skipToNext(); song?.playing == true -> pause(); else -> play() } }
+    fun playerIntent(): Intent? = player?.packageName?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
+
+    private suspend fun get(url: String): JSONObject = withContext(Dispatchers.IO) {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        try { JSONObject(c.inputStream.bufferedReader().readText()) } finally { c.disconnect() }
+    }
+    /** null = keine Verbindung */
+    suspend fun findCity(q: String): List<City>? = try {
+        val a = get("https://geocoding-api.open-meteo.com/v1/search?count=6&language=de&name=" + URLEncoder.encode(q.trim(), "UTF-8")).optJSONArray("results") ?: JSONArray()
+        List(a.length()) { i -> a.getJSONObject(i).let { City(it.getString("name"), listOf(it.optString("admin1"), it.optString("country")).filter(String::isNotBlank).joinToString(", "), it.getDouble("latitude"), it.getDouble("longitude")) } }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    fun changeCity(c: City) {
+        city = c
+        weather = null
+        prefs.edit().putString("city", JSONObject().put("name", c.name).put("lat", c.lat).put("lon", c.lon).toString()).remove("weather").apply()
+        weatherJob?.cancel()
+        weatherJob = null
+        refreshWeather()
+    }
+    private fun refreshWeather() {
+        val c = city ?: return
+        if (weatherJob?.isActive == true || System.currentTimeMillis() - (weather?.at ?: 0) < 30 * 60_000) return
+        weatherJob = scope.launch {
+            try {
+                val o = get("https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1")
+                val n = o.getJSONObject("current")
+                val d = o.getJSONObject("daily")
+                val w = Weather(n.getDouble("temperature_2m").roundToInt(), n.getInt("weather_code"), n.getInt("is_day") == 1, d.getJSONArray("temperature_2m_max").getDouble(0).roundToInt(), d.getJSONArray("temperature_2m_min").getDouble(0).roundToInt(), System.currentTimeMillis())
+                weather = w
+                prefs.edit().putString("weather", JSONObject().put("t", w.temp).put("c", w.code).put("d", w.day).put("max", w.max).put("min", w.min).put("at", w.at).toString()).apply()
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* offline: alter Wert bleibt, nächster Versuch in einer Minute */ }
+        }
+    }
+
+    private fun readMap(k: String): Map<String, String> = runCatching { JSONObject(prefs.getString(k, "{}")!!).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrDefault(emptyMap())
+    private fun saveMap(k: String, m: Map<String, String>) = prefs.edit().putString(k, JSONObject(m).toString()).apply()
+}

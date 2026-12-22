@@ -1,0 +1,513 @@
+package io.github.movistt.onyx
+
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+@Composable
+fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
+    when (o) {
+        is Over.Menu -> Menu(ui, geo, o)
+        is Over.Free -> FreeMenu(ui, geo, o)
+        is Over.Folder -> FolderView(ui, geo, o)
+        is Over.Widgets -> WidgetSheet(ui)
+        is Over.Symbols -> SymbolSheet(ui, o)
+        is Over.Rename -> RenameSheet(ui, o)
+        is Over.Resize -> ResizeBar(ui, geo, o)
+        Over.Search -> Search(ui)
+        Over.Options -> Options(ui)
+        Over.AddApps -> AddApps(ui)
+        Over.HiddenApps -> HiddenApps(ui)
+        Over.CityPick -> CityPick(ui)
+        Over.Access -> Access(ui)
+    }
+}
+
+// ---------- Bausteine
+
+@Composable
+private fun Scrim(ui: Ui) = Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClickLabel = "Schließen") { ui.over = null })
+
+@Composable
+private fun appear(ms: Int = 260): State<Float> {
+    val a = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { a.animateTo(1f, tween(ms, easing = FastOutSlowInEasing)) }
+    return a.asState()
+}
+
+/** Fläche von unten mit Titel und Schließen-Knopf. */
+@Composable
+private fun Sheet(ui: Ui, title: String, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    Scrim(ui)
+    val a by appear()
+    Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 24.dp).imePadding(), Alignment.BottomCenter) {
+        Column(Modifier.graphicsLayer { translationY = (1 - a) * 120.dp.toPx(); alpha = a }.fillMaxWidth().then(if (full) Modifier.fillMaxHeight() else Modifier)
+            .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)).background(Color(0xF2121315)).pointerInput(Unit) { detectTapGestures { } }.navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp, top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                T(title, 21.dp, Modifier.weight(1f).semantics { heading() }, w = 600, system = true)
+                Box(Modifier.size(48.dp).clip(CircleShape).clickable { ui.over = null }.semantics { contentDescription = "Schließen" }, Alignment.Center) {
+                    Box(Modifier.size(30.dp).background(Color(0x24FFFFFF), CircleShape), Alignment.Center) { Glyph("x", 16.dp) }
+                }
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, onGo: () -> Unit = {}, onChange: (String) -> Unit) {
+    val f = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (focus) { delay(60); f.requestFocus() } }
+    Row(modifier.fillMaxWidth().heightIn(min = 50.dp).background(Color(0x24FFFFFF), CircleShape).border(.5.dp, Color(0x2EFFFFFF), CircleShape).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (glyph != null) { Glyph(glyph, 20.dp); Spacer(Modifier.width(10.dp)) }
+        Box(Modifier.weight(1f)) {
+            if (value.isEmpty()) T(hint, 16.dp, color = Soft, system = true)
+            BasicTextField(value, onChange, Modifier.fillMaxWidth().focusRequester(f).semantics { contentDescription = hint }, singleLine = true, cursorBrush = SolidColor(Color.White),
+                textStyle = TextStyle(color = Color.White, fontSize = 16.sp, fontFamily = Inter, fontWeight = FontWeight(400)), keyboardOptions = KeyboardOptions(imeAction = action), keyboardActions = KeyboardActions { onGo() })
+        }
+        if (value.isNotEmpty()) Box(Modifier.size(44.dp).clip(CircleShape).clickable { onChange("") }.semantics { contentDescription = "Leeren" }, Alignment.Center) { Glyph("x", 16.dp, color = Soft) }
+    }
+}
+
+@Composable
+private fun Line(glyph: String, text: String, sub: String? = null, end: (@Composable () -> Unit)? = null, onClick: () -> Unit) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(glyph, 24.dp)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) { T(text, 16.dp, lines = 2, system = true); if (sub != null) T(sub, 13.dp, color = Soft, lines = 3, system = true) }
+        end?.invoke()
+    }
+
+@Composable
+private fun Head(text: String) = T(text, 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 6.dp).semantics { heading() }, w = 600, color = Soft, system = true)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppRow(ui: Ui, a: AppInfo, checked: Boolean? = null, onLong: ((Rect) -> Unit)? = null, onClick: (Rect) -> Unit) {
+    var at by remember { mutableStateOf(Rect.Zero) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).combinedClickable(onLongClick = onLong?.let { { it(at) } }) { onClick(at) }.padding(horizontal = 22.dp, vertical = 6.dp).semantics { if (checked != null) { role = Role.Checkbox; toggleableState = if (checked) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off } }, verticalAlignment = Alignment.CenterVertically) {
+        IconTile(ui.store, a, ui.store.glyphOf(a), 50.dp, Modifier.onGloballyPositioned { at = it.boundsInRoot() })
+        Spacer(Modifier.width(16.dp))
+        T(ui.store.nameOf(a), 16.dp, Modifier.weight(1f), w = 500, system = true)
+        if (checked != null) Box(Modifier.size(26.dp).background(if (checked) Color.White else Color.Transparent, CircleShape).border(1.5.dp, if (checked) Color.White else Color(0x66FFFFFF), CircleShape), Alignment.Center) { if (checked) Glyph("check", 16.dp, color = Ink) }
+    }
+}
+
+// ---------- Menüs
+
+private class Act(val glyph: String, val text: String, val icon: ImageBitmap? = null, val run: () -> Unit)
+
+@Composable
+private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>) {
+    val d = LocalDensity.current
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    val a by appear(200)
+    val gap = 12 * geo.dp
+    val below = at.bottom + gap + size.height < geo.H - geo.bottom - gap
+    val y = (if (below) at.bottom + gap else at.top - gap - size.height).coerceIn(geo.top + gap, maxOf(geo.top + gap, geo.H - geo.bottom - gap - size.height))
+    val x = (at.center.x - size.width / 2).coerceIn(gap, maxOf(gap, geo.W - gap - size.width))
+    Column(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.onSizeChanged { size = it }.graphicsLayer { val s = .92f + .08f * a; scaleX = s; scaleY = s; alpha = if (size == IntSize.Zero) 0f else a }
+        .width(256.dp).heightIn(max = with(d) { (geo.H - geo.top - geo.bottom - 2 * gap).toDp() }).clip(RoundedCornerShape(24.dp)).background(Color(0xE61A1B1E)).border(.5.dp, Color(0x33FFFFFF), RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+        if (title != null) T(title, 13.dp, Modifier.padding(horizontal = 18.dp, vertical = 8.dp), w = 600, color = Soft, system = true)
+        for (i in acts) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = i.run).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            T(i.text, 15.dp, Modifier.weight(1f), lines = 2, system = true)
+            Spacer(Modifier.width(12.dp))
+            if (i.icon != null) Image(i.icon, null, Modifier.size(22.dp)) else Glyph(i.glyph, 22.dp)
+        }
+    }
+}
+
+@Composable
+private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
+    val store = ui.store
+    val i = o.item
+    Scrim(ui)
+    if (i != null && i.kind != Kind.EXT) ItemView(ui, geo, i, Modifier.offset { IntOffset(o.at.left.roundToInt(), o.at.top.roundToInt()) }.graphicsLayer { scaleX = 1.04f; scaleY = 1.04f }.clearAndSetSemantics { }) { o.at.topLeft }
+    val key = o.key ?: i?.takeIf { it.kind == Kind.APP }?.key
+    val app = key?.let { store.app(it) }
+    val shorts by produceState(emptyList<Act>(), key) {
+        if (app != null) value = withContext(Dispatchers.IO) {
+            ui.act.shortcuts(app).map { s ->
+                val ic = runCatching { store.launcher.getShortcutIconDrawable(s, 320)?.let { monoIcon(it, 96).asImageBitmap() } }.getOrNull()
+                Act("arrow-right", (s.shortLabel ?: s.longLabel ?: "Kurzbefehl").toString(), ic) { ui.leave { ui.act.openShortcut(s) } }
+            }
+        }
+    }
+    val acts = buildList {
+        fun add(g: String, t: String, close: Boolean = true, f: () -> Unit) { add(Act(g, t) { if (close) ui.over = null; f() }) }
+        if (app != null) {
+            addAll(shorts)
+            if (key !in store.onHome) add("plus-circle", "Zum Start hinzufügen") { ui.go(store.addApps(listOf(key), ui.page)); ui.toast = "Hinzugefügt" }
+            if (i != null) add("check-circle", "Mehrere auswählen") { ui.sel = setOf(i.id) }
+            add("paint-brush", "Symbol ändern", false) { ui.over = Over.Symbols(null, key) }
+            add("pencil-simple", "Umbenennen", false) { ui.over = Over.Rename(null, key) }
+            if (o.folder != null) add("folder-simple", "Aus dem Ordner nehmen") { val f = o.folder; store.items.firstOrNull { it.id == f.id }?.let { store.replace(it.copy(kids = it.kids - key)) }; ui.go(store.addApps(listOf(key), ui.page)) }
+            if (i != null) add("minus-circle", "Vom Start entfernen") { store.remove(setOf(i.id)) }
+            add("eye-slash", "App ausblenden") { store.hide(key, true); ui.toast = "Ausgeblendet. Zurückholen in den Einstellungen" }
+            add("info", "App-Info") { ui.act.appInfo(app) }
+            add("trash", "Deinstallieren") { ui.act.uninstall(app) }
+        } else if (i != null) when (i.kind) {
+            Kind.FOLDER -> {
+                add("pencil-simple", "Umbenennen", false) { ui.over = Over.Rename(i, null) }
+                add("paint-brush", "Symbol ändern", false) { ui.over = Over.Symbols(i, null) }
+                add("check-circle", "Mehrere auswählen") { ui.sel = setOf(i.id) }
+                add("folder-simple", "Ordner auflösen") { store.dissolve(i) }
+            }
+            Kind.OWN -> {
+                when (Own.valueOf(i.key)) {
+                    Own.TALL, Own.CLOCK, Own.WORDS -> add("clock", "Uhr-Stil wechseln") { store.nextClock(i) }
+                    Own.PHOTO -> add("images", "Foto wählen") { ui.act.pickPhoto(i.id) }
+                    Own.WEATHER -> add("map-trifold", "Stadt ändern", false) { ui.over = Over.CityPick }
+                    else -> {}
+                }
+                add("minus-circle", "Widget entfernen") { store.remove(setOf(i.id)) }
+            }
+            Kind.EXT -> {
+                add("arrows-out", "Größe ändern", false) { ui.over = Over.Resize(i.id) }
+                if (store.widgets.getAppWidgetInfo(i.wid)?.let { it.configure != null && it.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0 } == true) add("gear-six", "Widget einrichten") { ui.act.reconfigure(i.wid) }
+                add("minus-circle", "Widget entfernen") { store.remove(setOf(i.id)) }
+            }
+            Kind.APP -> add("minus-circle", "Vom Start entfernen") { store.remove(setOf(i.id)) }
+        }
+    }
+    Popup(ui, geo, o.at, app?.let { store.nameOf(it) } ?: i?.takeIf { it.kind == Kind.FOLDER }?.name, acts)
+}
+
+@Composable
+private fun FreeMenu(ui: Ui, geo: Geo, o: Over.Free) {
+    Scrim(ui)
+    Popup(ui, geo, Rect(o.at, 1f), null, listOf(
+        Act("plus-circle", "Apps hinzufügen") { ui.over = Over.AddApps },
+        Act("puzzle-piece", "Widget hinzufügen") { ui.over = Over.Widgets() },
+        Act("check-circle", "Mehrere auswählen") { ui.over = null; ui.sel = emptySet() },
+        Act("image", "Hintergrund und Einstellungen") { ui.over = Over.Options },
+    ))
+}
+
+// ---------- Ordner („Fächer“)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderView(ui: Ui, geo: Geo, o: Over.Folder) {
+    val store = ui.store
+    val f = store.items.firstOrNull { it.id == o.id && it.kind == Kind.FOLDER }
+    if (f == null) { LaunchedEffect(Unit) { ui.over = null }; return }
+    val apps = f.kids.mapNotNull { store.app(it) }
+    val a by appear(420)
+    Scrim(ui)
+    Column(Modifier.fillMaxSize().padding(horizontal = 26.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+        Box(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Umbenennen") { ui.over = Over.Rename(f, null) }.padding(12.dp)) { T(f.name, 24.dp, w = 600, system = true) }
+        Spacer(Modifier.height(8.dp))
+        val s = with(LocalDensity.current) { geo.s.toDp() }
+        Box(Modifier.fillMaxWidth().heightIn(max = 460.dp).graphicsLayer { alpha = a }.background(Color(0x40FFFFFF), RoundedCornerShape(34.dp)).border(.5.dp, Color(0x4DFFFFFF), RoundedCornerShape(34.dp))) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 22.dp, horizontal = 10.dp), Arrangement.spacedBy(18.dp)) {
+                apps.chunked(3).forEachIndexed { r, row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEachIndexed { c, app ->
+                            var at by remember { mutableStateOf(Rect.Zero) }
+                            Column(Modifier.weight(1f).graphicsLayer {
+                                val t = ((a * 1.6f) - (r * 3 + c) * .06f).coerceIn(0f, 1f)
+                                val e = 1 - t
+                                translationX = e * (1 - c) * size.width; translationY = e * (120 - r * 60) * density; rotationZ = e * (c - 1) * 38f - e * 10f; alpha = t
+                            }.combinedClickable(interactionSource = null, indication = null, onLongClick = { ui.buzz(); ui.over = Over.Menu(null, app.key, at, f) }) { ui.launch(app.key, at) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconTile(store, app, store.glyphOf(app), s, Modifier.onGloballyPositioned { at = it.boundsInRoot() })
+                                T(store.nameOf(app), 12.5.dp, Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp), w = 500, align = TextAlign.Center, system = true)
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Suche
+
+private val SETTINGS = listOf(
+    Triple("WLAN", "wifi internet", Settings.ACTION_WIFI_SETTINGS), Triple("Bluetooth", "kopfhörer koppeln", Settings.ACTION_BLUETOOTH_SETTINGS), Triple("Mobile Daten", "sim netz internet", Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+    Triple("Flugmodus", "", Settings.ACTION_AIRPLANE_MODE_SETTINGS), Triple("Display", "helligkeit bildschirm dunkel", Settings.ACTION_DISPLAY_SETTINGS), Triple("Ton und Vibration", "lautstärke klingelton", Settings.ACTION_SOUND_SETTINGS),
+    Triple("Akku", "batterie energie", Intent.ACTION_POWER_USAGE_SUMMARY), Triple("Speicher", "platz", Settings.ACTION_INTERNAL_STORAGE_SETTINGS), Triple("Standort", "gps ort", Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+    Triple("Sicherheit", "pin sperre fingerabdruck", Settings.ACTION_SECURITY_SETTINGS), Triple("Apps verwalten", "", Settings.ACTION_APPLICATION_SETTINGS), Triple("Datum und Uhrzeit", "zeit", Settings.ACTION_DATE_SETTINGS),
+    Triple("Sprache", "", Settings.ACTION_LOCALE_SETTINGS), Triple("Tastatur", "eingabe", Settings.ACTION_INPUT_METHOD_SETTINGS), Triple("NFC", "bezahlen", Settings.ACTION_NFC_SETTINGS), Triple("Bedienungshilfen", "barrierefrei", Settings.ACTION_ACCESSIBILITY_SETTINGS),
+    Triple("Telefoninfo", "version android gerät", Settings.ACTION_DEVICE_INFO_SETTINGS), Triple("Einstellungen", "", Settings.ACTION_SETTINGS),
+)
+
+@Composable
+private fun Search(ui: Ui) {
+    val store = ui.store
+    var q by remember { mutableStateOf("") }
+    val t = q.trim()
+    val all = store.apps.filter { it.key !in store.hidden }
+    val hits = remember(t, all, store.names) { if (t.isEmpty()) emptyList() else all.mapNotNull { a -> rank(store.nameOf(a), t)?.let { it to a } }.sortedBy { it.first }.map { it.second } }
+    val sum = remember(t) { calc(t) }
+    val sets = remember(t) { if (t.length < 2) emptyList() else SETTINGS.filter { rank(it.first, t).let { r -> r != null && r < 2 } || norm(it.second).split(' ').any { w -> w.startsWith(norm(t)) } }.take(3) }
+    val often = remember(store.items, store.apps) { store.often() }
+    val a by appear()
+    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key, counted = true); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
+    fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> ui.launch(x.key, r, true) } }
+    Scrim(ui)
+    Column(Modifier.fillMaxSize().graphicsLayer { translationY = (1 - a) * 60.dp.toPx(); alpha = a }.statusBarsPadding().imePadding()) {
+        Field(q, "Apps suchen", Modifier.padding(horizontal = 16.dp, vertical = 10.dp), action = ImeAction.Go, onGo = ::go) { q = it }
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 40.dp)) {
+            if (t.isEmpty()) {
+                if (often.isNotEmpty()) { item { Head("Oft gesucht") }; rows(often, "o") }
+                item { Head("Alle Apps") }
+                rows(all, "a")
+            } else {
+                if (sum != null) item { Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { Glyph("calculator", 30.dp); Spacer(Modifier.width(16.dp)); T("= $sum", 32.dp, w = 300, system = true) } }
+                rows(hits, "h")
+                if (sets.isNotEmpty()) { item { Head("Einstellungen") }; items(sets) { s -> Line("gear-six", s.first) { ui.leave { ui.act.open(Intent(s.third)) } } } }
+                if (sum == null) item { Head("Web"); Line("globe-simple", "„$t“ im Web suchen") { ui.leave { ui.act.web(t) } } }
+            }
+        }
+    }
+}
+
+// ---------- Flächen
+
+@Composable
+private fun ColumnScope.PickApps(ui: Ui, button: (Int) -> String, start: Set<String>, filter: (AppInfo) -> Boolean, onDone: (List<String>) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var on by remember { mutableStateOf(start.toList()) }
+    Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp), focus = false) { q = it }
+    Box(Modifier.weight(1f)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 104.dp)) {
+            items(ui.store.apps.filter { filter(it) && (q.isBlank() || rank(ui.store.nameOf(it), q.trim()) != null) }, key = { it.key }) { a -> AppRow(ui, a, a.key in on) { on = if (a.key in on) on - a.key else on + a.key } }
+        }
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to Color(0x00121315), .3f to Color(0xFF121315))).padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 14.dp)) {
+            Button(button(on.size), on.isNotEmpty(), Modifier.fillMaxWidth().heightIn(min = 54.dp)) { onDone(on) }
+        }
+    }
+}
+
+@Composable
+private fun AddApps(ui: Ui) = Sheet(ui, "Apps hinzufügen", true) {
+    val home = remember { ui.store.onHome }
+    PickApps(ui, { if (it == 0) "Apps auswählen" else if (it == 1) "1 App hinzufügen" else "$it Apps hinzufügen" }, emptySet(), { it.key !in home && it.key !in ui.store.hidden }) { l ->
+        if (l.isNotEmpty()) { ui.over = null; ui.go(ui.store.addApps(l, ui.page)); ui.toast = if (l.size == 1) "1 App hinzugefügt" else "${l.size} Apps hinzugefügt" }
+    }
+}
+
+@Composable
+private fun HiddenApps(ui: Ui) = Sheet(ui, "Ausgeblendete Apps", true) {
+    PickApps(ui, { if (it == 0) "Nichts ausblenden" else "Fertig, $it ausgeblendet" }, remember { ui.store.hidden }, { true }) { l ->
+        val old = ui.store.hidden
+        (old - l.toSet()).forEach { ui.store.hide(it, false) }
+        (l.toSet() - old).forEach { ui.store.hide(it, true) }
+        ui.over = null
+    }
+}
+
+@Composable
+private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
+    val store = ui.store
+    val pm = store.ctx.packageManager
+    val foreign by produceState(emptyList<Triple<String, String, AppWidgetProviderInfo>>()) {
+        value = withContext(Dispatchers.IO) {
+            store.launcher.profiles.flatMap { store.widgets.getInstalledProvidersForProfile(it) }.filter { it.widgetCategory and AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN != 0 }
+                .map { i -> Triple(runCatching { pm.getApplicationLabel(pm.getApplicationInfo(i.provider.packageName, 0)).toString() }.getOrDefault(i.provider.packageName), i.loadLabel(pm), i) }.sortedBy { norm(it.first + it.second) }
+        }
+    }
+    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item { Head("Von Onyx") }
+        val rows = Own.entries.filter { it.wide }.map { listOf(it) } + Own.entries.filter { !it.wide }.chunked(2)
+        items(rows) { row ->
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp)) {
+                val full = maxWidth
+                val half = (full - 16.dp) / 2
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    for (t in row) {
+                        val w = if (t.wide) full else half
+                        val d = LocalDensity.current
+                        fun add() { ui.over = null; ui.go(store.addWidget(ui.page, Kind.OWN, t.w, 2, t.name)); ui.toast = "Widget hinzugefügt" }
+                        Column(Modifier.width(w), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(Modifier.size(w, half).then(if (t == Own.TALL) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0x3DFFFFFF), Color(0x1FFFFFFF)))) {
+                                OwnWidget(store, t, w, half, 24.dp)
+                                Box(Modifier.matchParentSize().clip(RoundedCornerShape(24.dp)).clickable { add() }.semantics { contentDescription = "${t.label} hinzufügen" })
+                            }
+                            T(t.label, 13.dp, Modifier.padding(top = 6.dp), w = 500, color = Soft, system = true)
+                        }
+                    }
+                }
+            }
+        }
+        item { Head("Von deinen Apps") }
+        if (foreign.isEmpty()) item { T("Keine gefunden", 15.dp, Modifier.padding(22.dp), color = Soft, system = true) }
+        items(foreign) { (app, name, i) ->
+            val (w, h) = remember(i) { ui.act.cells(i) }
+            val pic by produceState<ImageBitmap?>(null, i) { value = withContext(Dispatchers.IO) { runCatching { (i.loadPreviewImage(store.ctx, 240) ?: i.loadIcon(store.ctx, 240))?.let { p ->
+                val k = 220f / maxOf(1, p.intrinsicWidth, p.intrinsicHeight)
+                val b = android.graphics.Bitmap.createBitmap(maxOf(1, (p.intrinsicWidth * k).toInt()), maxOf(1, (p.intrinsicHeight * k).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
+                p.setBounds(0, 0, b.width, b.height); p.draw(android.graphics.Canvas(b)); b.asImageBitmap()
+            } }.getOrNull() } }
+            Row(Modifier.fillMaxWidth().clickable { ui.over = null; ui.act.addForeign(i, ui.page) }.padding(horizontal = 22.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(84.dp, 64.dp).background(Color(0x14FFFFFF), RoundedCornerShape(16.dp)).padding(6.dp), Alignment.Center) { pic?.let { Image(it, null, contentScale = ContentScale.Fit) } }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) { T(name, 15.dp, w = 500, lines = 2, system = true); T("$app · $w × $h", 13.dp, color = Soft, system = true) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SymbolSheet(ui: Ui, o: Over.Symbols) = Sheet(ui, "Symbol wählen", true) {
+    val store = ui.store
+    val app = o.key?.let { store.app(it) }
+    fun pick(g: String?) { if (o.item != null) store.replace(o.item.copy(glyph = g ?: "folder-open")) else store.setGlyph(o.key!!, g); ui.over = null }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+        Button(if (app != null) "Original-Logo" else "Standard") { pick(null) }
+    }
+    LazyVerticalGrid(GridCells.Adaptive(68.dp), Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
+        items(Glyphs.names) { g -> Box(Modifier.padding(5.dp).aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Color(0x1FFFFFFF)).clickable { pick(g) }.semantics { contentDescription = g.replace('-', ' ') }, Alignment.Center) { Glyph(g, 32.dp) } }
+    }
+}
+
+@Composable
+private fun RenameSheet(ui: Ui, o: Over.Rename) = Sheet(ui, "Umbenennen") {
+    val app = o.key?.let { ui.store.app(it) }
+    var t by remember { mutableStateOf(o.item?.name ?: app?.let { ui.store.nameOf(it) }.orEmpty()) }
+    fun save() { if (o.item != null) ui.store.replace(o.item.copy(name = t.trim().ifEmpty { "Ordner" })) else o.key?.let { ui.store.rename(it, if (t.trim() == app?.label) "" else t) }; ui.over = null }
+    Field(t, app?.label ?: "Name", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), glyph = "pencil-simple", action = ImeAction.Done, onGo = ::save) { t = it }
+    Button("Speichern", true, Modifier.fillMaxWidth().padding(16.dp)) { save() }
+}
+
+@Composable
+private fun ResizeBar(ui: Ui, geo: Geo, o: Over.Resize) {
+    val store = ui.store
+    val i = store.items.firstOrNull { it.id == o.id } ?: return
+    val r = geo.rect(i)
+    val d = LocalDensity.current
+    Scrim(ui)
+    Box(Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.size(with(d) { r.width.toDp() }, with(d) { r.height.toDp() }).border(2.dp, Color.White, RoundedCornerShape(with(d) { (geo.s * .36f).toDp() })))
+    fun set(w: Int, h: Int) { if (w > 0 && h > 0 && store.items.fits(i.page, i.r, i.c, w, h, i.id)) store.replace(i.copy(w = w, h = h)) else ui.toast = "Dafür ist hier kein Platz" }
+    Box(Modifier.fillMaxSize().navigationBarsPadding().padding(12.dp), Alignment.BottomCenter) {
+        Row(Modifier.background(Color(0xF2121315), CircleShape).border(.5.dp, Color(0x33FFFFFF), CircleShape).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            @Composable fun step(name: String, n: Int, f: (Int) -> Unit) {
+                Box(Modifier.size(44.dp).clip(CircleShape).clickable { f(n - 1) }.semantics { contentDescription = "$name kleiner" }, Alignment.Center) { Glyph("minus-circle", 24.dp) }
+                T("$name $n", 13.dp, w = 500)
+                Box(Modifier.size(44.dp).clip(CircleShape).clickable { f(n + 1) }.semantics { contentDescription = "$name größer" }, Alignment.Center) { Glyph("plus-circle", 24.dp) }
+            }
+            step("Breite", i.w) { set(it, i.h) }
+            step("Höhe", i.h) { set(i.w, it) }
+            Button("Fertig", true) { ui.over = null }
+        }
+    }
+}
+
+@Composable
+private fun CityPick(ui: Ui) = Sheet(ui, "Deine Stadt", true) {
+    var q by remember { mutableStateOf("") }
+    var res by remember { mutableStateOf<List<City>?>(emptyList()) }
+    LaunchedEffect(q) { if (q.trim().length < 2) res = emptyList() else { delay(350); res = ui.store.findCity(q) } }
+    Field(q, "Stadt eingeben", Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { q = it }
+    LazyColumn(Modifier.weight(1f)) {
+        val l = res
+        if (l == null) item { T("Keine Verbindung. Prüf dein Internet und versuch es noch einmal.", 15.dp, Modifier.padding(22.dp), color = Soft, lines = 3, system = true) }
+        else items(l) { c -> Line("map-trifold", c.name, c.detail) { ui.store.changeCity(c); ui.over = null } }
+        item { T("Das Wetter kommt von Open-Meteo.com. Dorthin geht nur der Ort, den du hier wählst.", 13.dp, Modifier.padding(22.dp), color = Soft, lines = 3, system = true) }
+    }
+}
+
+@Composable
+private fun Access(ui: Ui) = Sheet(ui, "Musik verbinden") {
+    Column(Modifier.padding(horizontal = 22.dp).verticalScroll(rememberScrollState())) {
+        T("Android zeigt Titel und Cover nur Apps, die Zugriff auf Benachrichtigungen haben. Onyx liest deine Benachrichtigungen nicht und speichert nichts davon.", 15.dp, color = Color(0xFFDADCDF), lines = 8, system = true)
+        T("1. Tipp auf „Zugriff öffnen“ und schalte Onyx ein.", 15.dp, Modifier.padding(top = 14.dp), lines = 3, system = true)
+        T("2. Ist der Schalter grau? Öffne die App-Info, tipp oben rechts auf die drei Punkte und dann auf „Eingeschränkte Einstellungen zulassen“. Danach geht Schritt 1.", 15.dp, Modifier.padding(top = 10.dp), lines = 6, system = true)
+        Button("Zugriff öffnen", true, Modifier.fillMaxWidth().padding(top = 18.dp)) { ui.act.musicSettings() }
+        Button("App-Info öffnen", false, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 18.dp)) { ui.act.ownInfo() }
+    }
+}
+
+@Composable
+private fun Switch(on: Boolean) = Box(Modifier.size(50.dp, 30.dp).background(if (on) Color.White else Color(0x33FFFFFF), CircleShape).padding(3.dp), if (on) Alignment.CenterEnd else Alignment.CenterStart) { Box(Modifier.size(24.dp).background(if (on) Ink else Color.White, CircleShape)) }
+
+@Composable
+private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
+    val store = ui.store
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Head("Hintergrund")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 22.dp), Arrangement.spacedBy(10.dp)) {
+            for (n in Walls.names) {
+                val pic by produceState<ImageBitmap?>(null, n) { value = withContext(Dispatchers.Default) { Walls.draw(n, 180, 390).asImageBitmap() } }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(76.dp, 150.dp).clip(RoundedCornerShape(18.dp)).border(if (store.wallName == n) 2.dp else .5.dp, if (store.wallName == n) Color.White else Color(0x33FFFFFF), RoundedCornerShape(18.dp)).clickable { store.changeWall(n) }.semantics { contentDescription = "Hintergrund $n"; selected = store.wallName == n }) { pic?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
+                    T(n, 12.dp, Modifier.padding(top = 5.dp), color = Soft, system = true)
+                }
+            }
+        }
+        Line("images", if (store.wallName == "Foto") "Anderes Foto wählen" else "Eigenes Foto wählen") { ui.act.pickPhoto() }
+        Row(Modifier.padding(start = 22.dp, end = 22.dp, top = 14.dp)) { T("Durchsichtigkeit", 16.dp, Modifier.weight(1f), system = true); T("${(store.clear * 100).roundToInt()} %", 16.dp, w = 500, system = true) }
+        Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp).semantics {
+            contentDescription = "Durchsichtigkeit"
+            progressBarRangeInfo = ProgressBarRangeInfo(store.clear, 0f..1f)
+            setProgress { store.changeClear(it.coerceIn(0f, 1f)); true }
+        }.pointerInput(Unit) { detectTapGestures { store.changeClear((it.x / size.width).coerceIn(0f, 1f)) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> store.changeClear((c.position.x / size.width).coerceIn(0f, 1f)) } }, Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().height(6.dp).background(Color(0x33FFFFFF), CircleShape))
+            Box(Modifier.fillMaxWidth(store.clear.coerceAtLeast(.08f)), Alignment.CenterEnd) { Box(Modifier.fillMaxWidth().height(6.dp).background(Color.White, CircleShape)); Box(Modifier.size(26.dp).background(Color.White, CircleShape)) }
+        }
+        Head("Start")
+        Line("tag", "App-Namen anzeigen", end = { Switch(store.showNames) }) { store.changeNames(!store.showNames) }
+        Line("eye-slash", "Ausgeblendete Apps", if (store.hidden.isEmpty()) "Keine" else "${store.hidden.size}") { ui.over = Over.HiddenApps }
+        Line("house-line", "Standard-Launcher", if (store.isDefault) "Onyx ist dein Standard" else "Onyx ist noch nicht der Standard") { ui.act.askDefault() }
+        Line("music-notes", "Musik-Widget", if (store.musicOk) "Verbunden" else "Zugriff fehlt") { ui.over = Over.Access }
+        Head("Über Onyx ${BuildVersion.name(store.ctx)}")
+        T("Symbole: Phosphor Icons (MIT). Schrift: Inter (SIL OFL). Wetter: Open-Meteo.com (CC BY 4.0). Markenlogos gehören ihren Inhabern.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 30.dp), color = Soft, lines = 6, system = true)
+    }
+}
+
+private object BuildVersion { fun name(c: android.content.Context) = c.packageManager.getPackageInfo(c.packageName, 0).versionName.orEmpty() }

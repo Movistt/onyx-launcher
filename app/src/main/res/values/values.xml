@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Onyx</string>
+    <string name="music_access">Onyx Musik-Widget</string>
+    <color name="onyx">#08090B</color>
+    <style name="Onyx" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/onyx</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+</resources>

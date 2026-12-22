@@ -1,0 +1,399 @@
+package io.github.movistt.onyx
+
+import android.os.Bundle
+import android.util.SizeF
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+sealed interface Over {
+    data class Menu(val item: Item?, val key: String?, val at: Rect, val folder: Item? = null) : Over
+    data class Free(val at: Offset) : Over
+    data class Folder(val id: Long, val from: Rect) : Over
+    data class Widgets(val replace: Item? = null) : Over
+    data class Symbols(val item: Item?, val key: String?) : Over
+    data class Rename(val item: Item?, val key: String?) : Over
+    data class Resize(val id: Long) : Over
+    data object Search : Over
+    data object Options : Over
+    data object AddApps : Over
+    data object HiddenApps : Over
+    data object CityPick : Over
+    data object Access : Over
+}
+
+class Drag(val item: Item, val start: Offset, val rect: Rect)
+
+class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val view: View) {
+    var over by mutableStateOf<Over?>(null)
+    var sel by mutableStateOf<Set<Long>?>(null)
+    var drag by mutableStateOf<Drag?>(null)
+    var dragAt by mutableStateOf(Offset.Zero)
+    var toast by mutableStateOf<String?>(null)
+    var geo by mutableStateOf<Geo?>(null)
+    lateinit var pager: PagerState
+    val fog = Animatable(0f)
+    val page get() = pager.currentPage.coerceIn(0, store.pages - 1)
+
+    fun buzz(kind: Int = HapticFeedbackConstants.LONG_PRESS) { view.performHapticFeedback(kind) }
+    fun go(p: Int) = scope.launch { delay(30); pager.animateScrollToPage(p.coerceIn(0, max(0, pager.pageCount - 1)), animationSpec = tween(420, easing = FastOutSlowInEasing)) }
+
+    /** Der Start löst sich in Nebel auf, während die App erscheint. */
+    fun launch(key: String, from: Rect? = null, counted: Boolean = false) {
+        val a = store.app(key) ?: return
+        if (counted) store.count(a.key)
+        leave { act.openApp(a, from) }
+    }
+    fun leave(open: () -> Boolean) {
+        over = null
+        scope.launch { fog.animateTo(1f, tween(260)) }
+        if (!open()) { toast = "Das lässt sich gerade nicht öffnen"; clearFog() }
+        else scope.launch { delay(1800); if (act.isVisible) clearFog() }
+    }
+    fun clearFog() { scope.launch { fog.animateTo(0f, tween(320)) } }
+}
+
+private val RAIN = CubicBezierEasing(.25f, 1.25f, .45f, 1f)
+private const val INTRO = 1150f
+
+@Composable
+fun HomeScreen(ui: Ui) {
+    val store = ui.store
+    val density = LocalDensity.current
+    ui.pager = rememberPagerState { store.pages + if (ui.drag != null) 1 else 0 }
+    val pager = ui.pager
+    val intro = remember { Animatable(0f) }
+
+    LaunchedEffect(store.introTick, store.wall != null) {
+        if (store.wall == null) return@LaunchedEffect
+        intro.snapTo(0f)
+        store.armed = false
+        intro.animateTo(INTRO, tween(INTRO.toInt(), easing = LinearEasing))
+    }
+    LaunchedEffect(store.homeTick) {
+        if (store.homeTick == 0) return@LaunchedEffect
+        if (ui.over != null || ui.sel != null) { ui.over = null; ui.sel = null } else if (pager.currentPage != 0) pager.animateScrollToPage(0)
+    }
+    LaunchedEffect(ui.toast) { if (ui.toast != null) { delay(2200); ui.toast = null } }
+    BackHandler { if (ui.over != null) ui.over = null else if (ui.sel != null) ui.sel = null else if (pager.currentPage != 0) ui.go(0) }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF08090B))) {
+        val W = constraints.maxWidth.toFloat()
+        val H = constraints.maxHeight.toFloat()
+        val top = WindowInsets.statusBars.getTop(density).toFloat()
+        val bottom = WindowInsets.navigationBars.getBottom(density).toFloat()
+        val geo = remember(W, H, top, bottom, store.showNames) { Geo(W, H, top, bottom, density.density, store.showNames) }
+        SideEffect { ui.geo = geo }
+        LaunchedEffect(W, H) { store.screen(W.toInt(), H.toInt()) }
+        val blur by animateFloatAsState(if (ui.over != null && ui.over !is Over.Resize) 1f else 0f, tween(260), label = "blur")
+        val px = { v: Float -> with(density) { v.toDp() } }
+
+        fun rain(row: Int, col: Int): Pair<Float, Float> {
+            if (store.armed) return -H to 0f
+            val t = ((intro.value - (ROWS - row) * 55f - col * 30f) / 680f).coerceIn(0f, 1f)
+            val e = 1 - RAIN.transform(t)
+            return -e * (geo.gridTop + (row + 1) * geo.ch + 60 * geo.dp) to e * (if ((row + col) % 2 == 0) 9f else -9f)
+        }
+        val pos = { pager.currentPage + pager.currentPageOffsetFraction }
+
+        // ---------- Startbildschirm
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer { val b = max(blur * 20f, ui.fog.value * 14f) * geo.dp; renderEffect = if (b > 1f) BlurEffect(b, b, TileMode.Clamp) else null }
+                .homeGestures(ui, geo)
+        ) {
+            Canvas(Modifier.fillMaxSize()) { store.wall?.let { drawImage(it.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) } }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - ui.fog.value }) {
+                HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = ui.drag == null && ui.over == null) { p ->
+                    Box(Modifier.fillMaxSize()) {
+                        store.items.filter { it.page == p }.forEach { i ->
+                            key(i.id) {
+                                val r = geo.rect(i)
+                                // „Welle“: untere Reihen folgen beim Wischen später
+                                val wave = { (p - pos()).coerceIn(-1f, 1f) * (i.r + 1) * W * .12f }
+                                ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
+                                    val (y, rot) = rain(i.r + i.h - 1, i.c)
+                                    translationX = wave(); translationY = y; rotationZ = rot
+                                    alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
+                                }) { Offset(r.left + (p - pos()) * W + wave(), r.top) }
+                            }
+                        }
+                    }
+                }
+                if (store.hint && store.wall != null && store.items.none { it.page == 0 && it.r > 3 }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (intro.value / INTRO).coerceIn(0f, 1f) * (1 - pos()).coerceIn(0f, 1f) })
+
+                // Dock
+                Box(Modifier.offset { IntOffset(geo.dockX.roundToInt(), geo.dockY.roundToInt()) }.size(px(W - 2 * geo.dockX), px(geo.dockH))
+                    .glass(roundPath(geo.s * .27f + geo.H * .013f), Color(0x30F2F4F8), Color(0x1FF2F4F8), store.wall) { Offset(geo.dockX, geo.dockY) })
+                store.items.filter { it.page < 0 }.forEach { i ->
+                    key(i.id) {
+                        val r = geo.rect(i)
+                        ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
+                            val (y, rot) = rain(ROWS, i.c)
+                            translationY = y; rotationZ = rot; alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
+                        }, null)
+                    }
+                }
+                if (ui.sel == null) Pill(ui, geo, store.pages)
+            }
+        }
+
+        // ---------- darüber
+        ui.sel?.let { SelectBar(ui, geo, it) }
+        ui.drag?.let { d ->
+            val r = d.rect
+            Box(Modifier.offset { IntOffset((r.left + ui.dragAt.x - d.start.x).roundToInt(), (r.top + ui.dragAt.y - d.start.y).roundToInt()) }.graphicsLayer { scaleX = 1.1f; scaleY = 1.1f; alpha = .92f }) {
+                if (d.item.kind == Kind.EXT) Box(Modifier.size(px(r.width), px(r.height)).clip(RoundedCornerShape(px(geo.s * .36f))).background(Panel), Alignment.Center) { Glyph("puzzle-piece", 40.dp) }
+                else ItemView(ui, geo, d.item, Modifier, null)
+            }
+            EdgePaging(ui, geo)
+        }
+        if (blur > .01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = blur }.background(Color(0x6B000000)))
+        ui.over?.let { Overlay(ui, geo, it) }
+        ui.toast?.let { t ->
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.pillY + 8 * geo.dp)).background(Panel, CircleShape).border(.5.dp, Color(0x33FFFFFF), CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
+        }
+    }
+}
+
+@Composable
+fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?) {
+    val store = ui.store
+    val d = LocalDensity.current
+    val r = geo.rect(i)
+    val s = with(d) { geo.s.toDp() }
+    val radius = s * .36f
+    if (i.kind == Kind.APP || i.kind == Kind.FOLDER) {
+        val app = if (i.kind == Kind.APP) store.app(i.key) else null
+        if (i.kind == Kind.APP && app == null) return
+        val label = if (app != null) store.nameOf(app) else i.name
+        val picked = ui.sel?.contains(i.id)
+        val turn = if (picked != null) rememberInfiniteTransition(label = "wackeln").animateFloat(-2f, 2f, infiniteRepeatable(tween(130, easing = FastOutSlowInEasing), RepeatMode.Reverse, StartOffset(((i.r * 4 + i.c) % 2) * 130)), label = "w") else null
+        Box(modifier.width(s).semantics(mergeDescendants = true) {
+            contentDescription = if (app == null) "Ordner $label" else label
+            role = Role.Button
+            onClick { ui.tap(i, geo); true }
+            onLongClick { ui.over = Over.Menu(i, null, r); true }
+            if (picked != null) selected = picked
+        }) {
+            IconTile(store, app, if (app != null) store.glyphOf(app) else i.glyph, s, Modifier.graphicsLayer { rotationZ = turn?.value ?: 0f }, at = if (i.page < 0) null else at)
+            if (geo.names && i.page >= 0) T(label, 11.5.dp, Modifier.offset(x = 0.dp, y = s + 3.dp).wrapContentWidth(Alignment.CenterHorizontally, unbounded = true).width(with(d) { (geo.cw - 4 * geo.dp).toDp() }), w = 500, align = TextAlign.Center, shadow = true)
+            if (picked != null) Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-6).dp).size(22.dp).background(if (picked) Color.White else Color(0xB3141517), CircleShape).border(1.5.dp, Color.White, CircleShape), Alignment.Center) { if (picked) Glyph("check-circle", 22.dp, color = Ink) }
+        }
+        return
+    }
+    val w = with(d) { r.width.toDp() }
+    val h = with(d) { r.height.toDp() }
+    if (i.kind == Kind.OWN) {
+        val type = Own.valueOf(i.key)
+        val b = 1 - store.clear
+        Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
+            .size(w, h).then(if (type == Own.TALL) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wall, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+    } else {
+        val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
+        Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
+            if (info == null) Box(Modifier.fillMaxSize().background(Panel), Alignment.Center) { T("Widget nicht verfügbar", 13.dp, color = Soft, lines = 2, align = TextAlign.Center) }
+            else AndroidView({ c -> store.host.createView(c, i.wid, info).apply { setPadding(0, 0, 0, 0) } }, Modifier.fillMaxSize(), update = { it.updateAppWidgetSize(Bundle(), listOf(SizeF(w.value, h.value))) })
+        }
+    }
+}
+
+@Composable
+private fun Pill(ui: Ui, geo: Geo, pages: Int) {
+    val d = LocalDensity.current
+    val moving = ui.pager.isScrollInProgress
+    val w = 100.dp
+    val x = geo.W / 2 - with(d) { w.toPx() } / 2
+    Row(Modifier.offset { IntOffset(x.roundToInt(), geo.pillY.roundToInt()) }.size(w, 34.dp)
+        .glass(roundPath(999f), Color(0x30F2F4F8), Color(0x1FF2F4F8), ui.store.wall) { Offset(x, geo.pillY) }
+        .clip(CircleShape).clickable { ui.over = Over.Search }.semantics { contentDescription = "Apps suchen" }, Arrangement.Center, Alignment.CenterVertically) {
+        if (moving) repeat(pages) { Box(Modifier.padding(horizontal = 4.dp).size(7.dp).background(if (it == ui.pager.currentPage) Color.White else Color(0x66FFFFFF), CircleShape)) }
+        else { Glyph("magnifying-glass", 16.dp); Spacer(Modifier.width(6.dp)); T("Suchen", 13.5.dp, w = 500) }
+    }
+}
+
+@Composable
+private fun Hint(ui: Ui, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 28.dp).background(Color(0x8C101113), RoundedCornerShape(26.dp)).border(.5.dp, Color(0x33FFFFFF), RoundedCornerShape(26.dp)).padding(20.dp)) {
+        T("Willkommen bei Onyx", 18.dp, w = 600, system = true)
+        for ((g, t) in listOf("plus-circle" to "Freie Stelle halten: Apps und Widgets hinzufügen", "magnifying-glass" to "Nach oben wischen: alle Apps und Suche", "folder-simple" to "App auf App ziehen: Ordner"))
+            Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) { Glyph(g, 20.dp); Spacer(Modifier.width(12.dp)); T(t, 14.dp, color = Color(0xFFDADCDF), lines = 2, system = true) }
+        Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp)) {
+            if (!ui.store.isDefault) Button("Als Standard festlegen", true) { ui.store.hintDone(); ui.act.askDefault() }
+            Button("Alles klar", ui.store.isDefault) { ui.store.hintDone() }
+        }
+    }
+}
+
+@Composable
+fun Button(text: String, main: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Box(modifier.heightIn(min = 44.dp).clip(CircleShape).background(if (main) Color.White else Color(0x24FFFFFF)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), Alignment.Center) {
+        T(text, 14.dp, w = 600, color = if (main) Ink else Color.White, align = TextAlign.Center, system = true)
+    }
+
+@Composable
+private fun SelectBar(ui: Ui, geo: Geo, sel: Set<Long>) {
+    val store = ui.store
+    val d = LocalDensity.current
+    fun need(n: Int, f: () -> Unit) { if (sel.size < n) ui.toast = if (n > 1) "Wähle mindestens zwei Apps" else "Tipp zuerst Apps an" else f() }
+    Row(Modifier.offset { IntOffset(geo.dockX.roundToInt(), (geo.pillY - 6 * geo.dp).roundToInt()) }.width(with(d) { (geo.W - 2 * geo.dockX).toDp() }).height(46.dp).background(Panel, CircleShape).border(.5.dp, Color(0x33FFFFFF), CircleShape).padding(start = 14.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        T("${sel.size} gewählt", 13.dp, w = 500)
+        @Composable fun act(t: String, f: () -> Unit) = Box(Modifier.fillMaxHeight().clickable(onClick = f).padding(horizontal = 6.dp), Alignment.Center) { T(t, 13.dp, w = 600) }
+        act("Ordner") { need(2) {
+            val first = store.items.filter { it.id in sel }.let { l -> l.firstOrNull { it.page == ui.page } ?: l.first() }
+            store.merge(sel, first); ui.sel = null; ui.toast = "Ordner erstellt"
+        } }
+        act("Seite →") { need(1) { val p = store.moveTo(sel, ui.page + 1); ui.sel = null; ui.go(p) } }
+        act("Entfernen") { need(1) { store.remove(sel); ui.sel = null } }
+        Box(Modifier.height(34.dp).clip(CircleShape).background(Color.White).clickable { ui.sel = null }.padding(horizontal = 14.dp), Alignment.Center) { T("Fertig", 13.dp, w = 600, color = Ink) }
+    }
+}
+
+/** Beim Ziehen am Rand kurz warten, dann zur nächsten Seite. */
+@Composable
+private fun EdgePaging(ui: Ui, geo: Geo) {
+    val side by remember(geo) { derivedStateOf { if (ui.dragAt.x > geo.W - 24 * geo.dp) 1 else if (ui.dragAt.x < 24 * geo.dp) -1 else 0 } }
+    LaunchedEffect(side) {
+        while (side != 0) {
+            delay(550)
+            val t = ui.pager.currentPage + side
+            if (t in 0 until ui.pager.pageCount) ui.pager.animateScrollToPage(t)
+        }
+    }
+}
+
+// ---------- Tippen, Halten, Ziehen, Wischen
+
+fun Ui.hit(p: Offset, g: Geo): Item? = store.items.firstOrNull { i ->
+    (i.page < 0 || i.page == pager.currentPage) && g.rect(i).let { r -> if (i.w * i.h == 1) Rect(r.left - (g.cw - g.s) / 2, r.top - 8 * g.dp, r.right + (g.cw - g.s) / 2, r.bottom + g.lab + 8 * g.dp) else r }.contains(p)
+}
+
+fun Ui.tap(i: Item, g: Geo) {
+    val s = sel
+    if (s != null) { if (i.kind == Kind.APP || i.kind == Kind.FOLDER) sel = if (i.id in s) s - i.id else s + i.id; return }
+    when (i.kind) {
+        Kind.APP -> launch(i.key, g.rect(i))
+        Kind.FOLDER -> over = Over.Folder(i.id, g.rect(i))
+        Kind.EXT -> {}
+        Kind.OWN -> when (Own.valueOf(i.key)) {
+            Own.TALL, Own.CLOCK, Own.WORDS -> leave { act.openClock() }
+            Own.CAL, Own.DAY, Own.WEEK -> leave { act.openCalendar() }
+            Own.BAT -> leave { act.openBattery() }
+            Own.WEATHER -> over = Over.CityPick
+            Own.PHOTO -> if (i.name.isEmpty()) act.pickPhoto(i.id)
+            Own.MUSIC -> if (store.musicOk) store.playerIntent()?.let { n -> leave { act.open(n) } } else over = Over.Access
+        }
+    }
+}
+
+private fun Ui.drop(g: Geo) {
+    val d = drag ?: return
+    val p = pager.currentPage
+    val i = d.item
+    val at = dragAt
+    val l = store.items
+    buzz(HapticFeedbackConstants.CONFIRM)
+    val target = hit(at, g)?.takeIf { it.id != i.id }
+    drag = null
+    if (i.w * i.h == 1 && target != null) {
+        when {
+            (target.kind == Kind.APP || target.kind == Kind.FOLDER) && !(i.kind == Kind.FOLDER && target.kind == Kind.APP) -> { store.merge(listOf(target.id, i.id), target); toast = if (target.kind == Kind.FOLDER) "In „${target.name}“ gelegt" else "Ordner erstellt" }
+            target.w * target.h == 1 -> store.update(l.map { if (it.id == i.id) it.copy(page = target.page, r = target.r, c = target.c) else if (it.id == target.id) it.copy(page = i.page, r = i.r, c = i.c) else it })
+        }
+        return
+    }
+    val c = ((d.rect.left + at.x - d.start.x - g.x(0)) / g.cw).roundToInt().coerceIn(0, COLS - i.w)
+    if (i.w * i.h == 1 && at.y > g.dockY) { if (l.fits(-1, 0, c, 1, 1, i.id)) store.replace(i.copy(page = -1, r = 0, c = c)); return }
+    val r = ((d.rect.top + at.y - d.start.y - g.y(0)) / g.ch).roundToInt().coerceIn(0, ROWS - i.h)
+    if (l.fits(p, r, c, i.w, i.h, i.id)) { store.replace(i.copy(page = p, r = r, c = c)); go(p) }
+}
+
+private enum class G { TAP, SWIPE, OTHER }
+
+private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (ui.over != null) return@awaitEachGesture
+        val hit = ui.hit(down.position, g)
+        val slop = viewConfiguration.touchSlop
+        val kind = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            while (true) {
+                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull G.OTHER
+                if (c.isConsumed && hit?.kind != Kind.EXT) return@withTimeoutOrNull G.OTHER
+                if (!c.pressed) return@withTimeoutOrNull G.TAP
+                val d = c.position - down.position
+                if (d.getDistance() > slop) return@withTimeoutOrNull if (abs(d.y) > abs(d.x)) G.SWIPE else G.OTHER
+            }
+            @Suppress("UNREACHABLE_CODE") G.OTHER
+        }
+        when (kind) {
+            G.OTHER -> {}
+            G.TAP -> if (hit != null) ui.tap(hit, g)
+            G.SWIPE -> if (ui.sel == null) while (true) {
+                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                if (!c.pressed || c.isConsumed) break
+                val y = c.position.y - down.position.y
+                c.consume()
+                if (y < -48 * g.dp) { ui.over = Over.Search; break }
+                if (y > 48 * g.dp) { ui.act.notifications(); break }
+            }
+            null -> {
+                if (ui.sel != null || ui.pager.isScrollInProgress) return@awaitEachGesture
+                ui.buzz()
+                ui.over = if (hit != null) Over.Menu(hit, null, g.rect(hit)) else Over.Free(down.position)
+                while (true) {
+                    val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    if (!c.pressed) { c.consume(); break }
+                    if (hit != null && ui.drag == null && (c.position - down.position).getDistance() > 14 * g.dp) {
+                        ui.over = null
+                        ui.dragAt = c.position
+                        ui.drag = Drag(hit, down.position, g.rect(hit))
+                    }
+                    if (ui.drag != null) ui.dragAt = c.position
+                    c.consume()
+                }
+                if (ui.drag != null) ui.drop(g)
+            }
+        }
+    }
+}
