@@ -1,6 +1,6 @@
 # Onyx
 
-Ein ruhiger Android-Launcher mit dunklem Glas und den echten App-Logos als feine Linien.
+Ein ruhiger Android-Launcher mit klarem Glas und den echten App-Logos als feine Linien.
 
 <img src="docs/nacht.png" width="260" alt="Startbildschirm mit Hintergrund Nacht"> <img src="docs/abendrot.png" width="260" alt="Startbildschirm mit Hintergrund Abendrot">
 
@@ -10,7 +10,7 @@ Ein ruhiger Android-Launcher mit dunklem Glas und den echten App-Logos als feine
 2. Öffne die Datei und erlaube deinem Browser einmal, Apps zu installieren.
 3. Starte Onyx und tippe auf „Als Standard festlegen“.
 
-Onyx braucht Android 12 oder neuer.
+Onyx braucht Android 12 oder neuer. Updates holst du später in den Onyx-Einstellungen: Onyx-Icon antippen, dann „Nach Updates suchen“.
 
 ## Bedienung
 
@@ -21,7 +21,7 @@ Onyx braucht Android 12 oder neuer.
 
 ## Datenschutz
 
-Keine Werbung, kein Konto, keine Statistik. Ins Internet geht Onyx nur für das Wetter-Widget: Der Ort, den du selbst wählst, geht an [Open-Meteo](https://open-meteo.com). Das Musik-Widget braucht Zugriff auf Benachrichtigungen, weil Android den laufenden Titel sonst nicht verrät. Die Benachrichtigungen selbst liest Onyx nicht.
+Keine Werbung, kein Konto, keine Statistik. Ins Internet geht Onyx nur in zwei Fällen: für das Wetter-Widget (der Ort, den du selbst wählst, geht an [Open-Meteo](https://open-meteo.com)) und wenn du auf „Nach Updates suchen“ tippst (Abfrage bei GitHub). Das Musik-Widget braucht Zugriff auf Benachrichtigungen, weil Android den laufenden Titel sonst nicht verrät. Die Benachrichtigungen selbst liest Onyx nicht.
 
 ## Selbst bauen
 

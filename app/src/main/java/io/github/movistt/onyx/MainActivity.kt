@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             val view = LocalView.current
-            HomeScreen(remember { Ui(store, this, scope, view).also { ui = it } })
+            HomeScreen(remember { Ui(store, this, scope, view).also { ui = it; if (b == null) settings(intent) } })
         }
     }
     override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putLong("photoFor", photoFor); o.putInt("pending", pending); o.putInt("page", pendingPage) }
@@ -65,7 +65,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() { super.onResume(); rain() }
     override fun onStop() { super.onStop(); isVisible = false; store.stop() }
     override fun onDestroy() { unregisterReceiver(screen); super.onDestroy() }
-    override fun onNewIntent(i: Intent) { super.onNewIntent(i); if (i.hasCategory(Intent.CATEGORY_HOME) && isVisible) store.homeTick++ }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); if (i.hasCategory(Intent.CATEGORY_HOME) && isVisible) store.homeTick++; settings(i) }
+    /** Über das Onyx-Icon geöffnet: Einstellungen zeigen, außer beim allerersten Start. */
+    private fun settings(i: Intent) { if (i.hasCategory(Intent.CATEGORY_LAUNCHER) && !store.hint) ui?.over = Over.Options }
 
     // ---------- Öffnen. Gibt false zurück, wenn nichts Passendes installiert ist.
 

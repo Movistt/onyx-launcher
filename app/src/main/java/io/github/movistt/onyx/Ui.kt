@@ -78,10 +78,8 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
         else Rect(x(i.c), y(i.r), x(i.c + i.w - 1) + s, y(i.r + i.h - 1) + s)
 }
 
-private val EDGE = Brush.verticalGradient(0f to Color(0x73FFFFFF), .22f to Color(0x24FFFFFF), 1f to Color(0x0FFFFFFF))
-
 /**
- * Schwarzes Glas: unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf und eine feine Kante.
+ * Schwarzes Glas: unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf. Bewusst ohne Rahmen.
  * at liefert die Position auf dem Bildschirm. Sie wird erst beim Zeichnen gelesen, damit Wischen nichts neu aufbaut.
  */
 fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, at: (() -> Offset)? = null): Modifier = drawWithCache {
@@ -100,14 +98,13 @@ fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: W
             drawContext.canvas.nativeCanvas.drawPath(shape.asAndroidPath(), paint)
         }
         drawPath(shape, fill)
-        drawPath(shape, EDGE, style = Stroke(1f * density))
     }
 }
 
 fun squirclePath(w: Float, h: Float): Path = squircle(min(w, h)).asComposePath()
 fun roundPath(r: Float): (Float, Float) -> Path = { w, h -> Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, w, h, androidx.compose.ui.geometry.CornerRadius(min(r, min(w, h) / 2)))) } }
 
-fun glassTop(black: Float) = Color(44, 46, 51, (black * 255 + 8).toInt().coerceIn(0, 255))
+fun glassTop(black: Float) = Color(74, 77, 84, (black * 255 + 8).toInt().coerceIn(0, 255))
 fun glassLow(black: Float) = Color(6, 6, 8, (black * 255).toInt().coerceIn(0, 255))
 val Panel = Color(0xE6141517)
 

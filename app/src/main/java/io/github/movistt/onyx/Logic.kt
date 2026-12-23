@@ -20,6 +20,15 @@ fun rank(label: String, query: String): Int? {
     }
 }
 
+/** Ist Version a neuer als b? „1.10.0“ ist neuer als „1.9“. */
+fun newer(a: String, b: String): Boolean {
+    fun parts(v: String) = v.split('.').map { p -> p.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+    val x = parts(a)
+    val y = parts(b)
+    for (i in 0 until maxOf(x.size, y.size)) { val d = (x.getOrNull(i) ?: 0) - (y.getOrNull(i) ?: 0); if (d != 0) return d > 0 }
+    return false
+}
+
 /** Rechnet einfache Ausdrücke wie „12*8+1,5“. Gibt null zurück, wenn es keine Rechnung ist. */
 fun calc(input: String): String? {
     val t = input.filterNot { it.isWhitespace() }.replace(',', '.').replace('x', '*').replace('×', '*').replace('÷', '/').replace(':', '/')

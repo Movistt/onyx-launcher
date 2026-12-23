@@ -11,6 +11,13 @@ class LogicTest {
         assertEquals("1", calc("7-3-3"))
         listOf("12", "wlan", "5/0", "3+", "(2+3", "1..2+3", "").forEach { assertNull(it, calc(it)) }
     }
+    @Test fun versionen() {
+        assertTrue(newer("1.1.0", "1.0.0"))
+        assertTrue(newer("1.10.0", "1.9"))
+        assertFalse(newer("1.0.0", "1.0.0"))
+        assertFalse(newer("1.0", "1.0.0"))
+        assertFalse(newer("1.0.9", "1.1.0"))
+    }
     @Test fun suche() {
         assertEquals(0, rank("Kamera", "ka"))
         assertEquals(1, rank("Google Kalender", "ka"))

@@ -45,8 +45,8 @@ class Weather(val temp: Int, val code: Int, val day: Boolean, val max: Int, val 
 class City(val name: String, val detail: String, val lat: Double, val lon: Double)
 class Song(val title: String, val artist: String, val art: ImageBitmap?, val playing: Boolean, val pos: Long, val len: Long, val at: Long, val speed: Float)
 
-enum class Own(val label: String, val wide: Boolean = false) {
-    TALL("Uhr: Groß", true), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
+enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
+    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
     DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
     val w get() = if (wide) 4 else 2
 }
@@ -57,6 +57,7 @@ class Store(val ctx: Context) {
     val launcher: LauncherApps = ctx.getSystemService(LauncherApps::class.java)
     val widgets: AppWidgetManager = AppWidgetManager.getInstance(ctx)
     val host = AppWidgetHost(ctx, 1907)
+    val updater by lazy { Updater(this) }
 
     var apps by mutableStateOf<List<AppInfo>>(emptyList()); private set
     var items by mutableStateOf(readItems()); private set
@@ -93,6 +94,7 @@ class Store(val ctx: Context) {
 
     init {
         Glyphs.load(ctx)
+        growClock()
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
             override fun onPackageAdded(p: String, u: UserHandle) = refreshApps()
@@ -113,7 +115,7 @@ class Store(val ctx: Context) {
                 launcher.profiles.flatMap { u ->
                     val serial = um.getSerialNumberForUser(u)
                     runCatching { launcher.getActivityList(null, u) }.getOrDefault(emptyList()).map { AppInfo("${it.componentName.flattenToShortString()}#$serial", it.componentName.packageName, german(it), it) }
-                }.filter { it.pkg != ctx.packageName }.sortedWith { a, b -> order.compare(a.label, b.label) }
+                }.sortedWith { a, b -> order.compare(a.label, b.label) }
             }
             apps = list
             if (list.isNotEmpty() && !prefs.getBoolean("seeded", false)) seed()
@@ -144,7 +146,7 @@ class Store(val ctx: Context) {
             find(Intent(MediaStore.ACTION_IMAGE_CAPTURE)) ?: find(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) ?: apps.firstOrNull { glyphFor(it.pkg, it.label) == "camera" },
             find(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)) ?: apps.firstOrNull { glyphFor(it.pkg, it.label) in setOf("google-chrome-logo", "compass") },
         )
-        update(listOf(Item(1, Kind.OWN, 0, 0, 0, 4, 2, key = Own.TALL.name), Item(2, Kind.OWN, 0, 2, 0, 2, 2, key = Own.CAL.name), Item(3, Kind.OWN, 0, 2, 2, 2, 2, key = Own.WEATHER.name)) +
+        update(listOf(Item(1, Kind.OWN, 0, 0, 0, 4, 3, key = Own.TALL.name), Item(2, Kind.OWN, 0, 3, 0, 2, 2, key = Own.CAL.name), Item(3, Kind.OWN, 0, 3, 2, 2, 2, key = Own.WEATHER.name)) +
             dock.withIndex().filter { it.value != null }.distinctBy { it.value!!.key }.map { (i, a) -> Item(10L + i, Kind.APP, -1, 0, i, key = a!!.key) })
         prefs.edit().putBoolean("seeded", true).apply()
     }
@@ -227,12 +229,22 @@ class Store(val ctx: Context) {
         return last.coerceAtMost(pages - 1)
     }
 
+    /** Version 1.0 hatte die breite Uhr mit zwei Reihen. Ist die unterste Reihe frei, rückt alles darunter eins tiefer. */
+    private fun growClock() {
+        if (prefs.getBoolean("tall3", false)) return
+        prefs.edit().putBoolean("tall3", true).apply()
+        val i = items.firstOrNull { it.kind == Kind.OWN && it.key == Own.TALL.name && it.h == 2 } ?: return
+        val end = i.r + 2
+        val moved = items.map { if (it.id == i.id) it.copy(h = 3) else if (it.page == i.page && it.r >= end) it.copy(r = it.r + 1) else it }
+        if (moved.filter { it.page == i.page }.all { it.r + it.h <= ROWS }) update(moved)
+    }
+
     /** Nächster Uhr-Stil. Die breite Uhr sucht sich bei Platzmangel ein freies Feld. */
     fun nextClock(i: Item) {
-        val next = when (Own.valueOf(i.key)) { Own.TALL -> Own.CLOCK; Own.CLOCK -> Own.WORDS; else -> Own.TALL }
+        val next = when (Own.valueOf(i.key)) { Own.TALL -> Own.ROUND; Own.ROUND -> Own.CLOCK; Own.CLOCK -> Own.WORDS; else -> Own.TALL }
         val rest = items - i
-        val (p, r, c) = if (rest.fits(i.page, i.r, i.c, next.w, 2)) Triple(i.page, i.r, i.c) else if (rest.fits(i.page, i.r, 0, next.w, 2)) Triple(i.page, i.r, 0) else rest.free(i.page, next.w, 2)
-        update(rest + i.copy(key = next.name, w = next.w, page = p, r = r, c = c))
+        val (p, r, c) = if (rest.fits(i.page, i.r, i.c, next.w, next.h)) Triple(i.page, i.r, i.c) else if (rest.fits(i.page, i.r, 0, next.w, next.h)) Triple(i.page, i.r, 0) else rest.free(i.page, next.w, next.h)
+        update(rest + i.copy(key = next.name, w = next.w, h = next.h, page = p, r = r, c = c))
     }
 
     // ---------- Einstellungen
@@ -326,7 +338,7 @@ class Store(val ctx: Context) {
     fun music(step: Int) = player?.transportControls?.run { when { step < 0 -> skipToPrevious(); step > 0 -> skipToNext(); song?.playing == true -> pause(); else -> play() } }
     fun playerIntent(): Intent? = player?.packageName?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
 
-    private suspend fun get(url: String): JSONObject = withContext(Dispatchers.IO) {
+    internal suspend fun get(url: String): JSONObject = withContext(Dispatchers.IO) {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 8000
         c.readTimeout = 8000
