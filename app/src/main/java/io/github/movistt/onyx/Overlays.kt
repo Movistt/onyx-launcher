@@ -416,7 +416,8 @@ private fun SymbolSheet(ui: Ui, o: Over.Symbols) = Sheet(ui, "Symbol wählen", t
     val app = o.key?.let { store.app(it) }
     fun pick(g: String?) { if (o.item != null) store.replace(o.item.copy(glyph = g ?: "folder-open")) else store.setGlyph(o.key!!, g); ui.over = null }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
-        Button(if (app != null) "Original-Logo" else "Standard") { pick(null) }
+        Button(if (app != null) "Automatisch" else "Standard") { pick(null) }
+        if (app != null) { Button("Logo in Linien") { pick("@line") }; Button("Logo in Graustufen") { pick("@gray") } }
     }
     LazyVerticalGrid(GridCells.Adaptive(68.dp), Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
         items(Glyphs.names) { g -> Box(Modifier.padding(5.dp).aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Color(0x1FFFFFFF)).clickable { pick(g) }.semantics { contentDescription = g.replace('-', ' ') }, Alignment.Center) { Glyph(g, 32.dp) } }

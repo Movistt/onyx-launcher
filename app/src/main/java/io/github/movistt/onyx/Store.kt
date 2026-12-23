@@ -140,9 +140,10 @@ class Store(val ctx: Context) {
 
     fun app(key: String): AppInfo? = apps.firstOrNull { it.key == key } ?: apps.firstOrNull { it.pkg == key.substringBefore('/') && it.key.substringAfter('#') == key.substringAfter('#') }
     fun nameOf(a: AppInfo) = names[a.key] ?: a.label
-    fun glyphOf(a: AppInfo): String? = glyphs[a.key]?.ifEmpty { null }
+    fun glyphOf(a: AppInfo): String? = glyphs[a.key]?.takeIf { it.isNotEmpty() && it[0] != '@' }
+    private fun lookOf(a: AppInfo) = when (glyphs[a.key]) { "@line" -> Look.LINE; "@gray" -> Look.GRAY; else -> Look.AUTO }
     fun cachedIcon(a: AppInfo) = icons[a.key]
-    fun loadIcon(a: AppInfo): ImageBitmap = icons.getOrPut(a.key) { logo(a.info.getIcon(640)).asImageBitmap() }
+    fun loadIcon(a: AppInfo): ImageBitmap = icons.getOrPut(a.key) { logo(a.info.getIcon(640), lookOf(a)).asImageBitmap() }
 
     /** Erster Start: Uhr, Kalender und ein Dock mit den Standard-Apps des Handys. */
     private fun seed() {
@@ -172,7 +173,7 @@ class Store(val ctx: Context) {
     }
     fun count(key: String) { counts = counts + (key to ((counts[key]?.toIntOrNull() ?: 0) + 1).toString()); saveMap("counts", counts) }
     fun rename(key: String, n: String) { names = if (n.isBlank()) names - key else names + (key to n.trim()); saveMap("names", names) }
-    fun setGlyph(key: String, g: String?) { glyphs = if (g == null) glyphs - key else glyphs + (key to g); saveMap("glyphs", glyphs) }
+    fun setGlyph(key: String, g: String?) { glyphs = if (g == null) glyphs - key else glyphs + (key to g); saveMap("glyphs", glyphs); icons.remove(key); iconTick++ }
     fun hide(key: String, on: Boolean) {
         hidden = if (on) hidden + key else hidden - key
         prefs.edit().putStringSet("hidden", hidden).apply()

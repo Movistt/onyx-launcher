@@ -146,12 +146,17 @@ private fun distance(n: Int, on: (Int) -> Boolean): FloatArray {
     return f
 }
 
+/** Wie das Logo einer App gezeichnet wird. AUTO nimmt Linien, wenn sie sauber werden, sonst Graustufen. */
+enum class Look { AUTO, LINE, GRAY }
+
 /**
  * Das echte Logo einer App als weiße Linienzeichnung. Quelle ist die einfarbige Version, die viele Apps
- * mitliefern, sonst das Vordergrundbild. Alle Logos bekommen dieselbe Strichstärke und optische Größe.
- * Bilder ohne klare Form (Fotos, bunte Spiele-Icons) bleiben in Graustufen.
+ * mitliefern, sonst ein einfarbiges Vordergrundbild. Alle Logos bekommen dieselbe Strichstärke und optische Größe.
+ * Schwierige Logos (mehrfarbig, sehr detailliert, Linien laufen zusammen) zeigen das Original-Icon in Graustufen.
  */
-fun logo(d: Drawable): Bitmap {
+fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
+    if (look == Look.GRAY) return small(monoIcon(d))
+    val auto = look == Look.AUTO
     val n = 448
     fun lum(c: Int) = (.21f * Color.red(c) + .72f * Color.green(c) + .07f * Color.blue(c)) / 255
     fun render(x: Drawable, l: Float, t: Float, size: Float): IntArray {
@@ -175,6 +180,7 @@ fun logo(d: Drawable): Bitmap {
     val hi = ls[ls.size * 19 / 20]
     val mean = ls.sum() / ls.size
     val mid = (lo + hi) / 2
+    if (auto && mono == null && (full || hi - lo >= .3f)) return small(monoIcon(d))
     val on: (Int) -> Boolean = when {
         full -> { c -> Color.alpha(c) > 128 && abs(lum(c) - ground) > .22f }
         hi - lo < .3f -> { c -> Color.alpha(c) > 128 }
@@ -202,10 +208,12 @@ fun logo(d: Drawable): Bitmap {
     val wide = BooleanArray(n * n)
     val seen = BooleanArray(n * n)
     val queue = IntArray(n * n)
+    var parts = 0
     for (s in 0 until n * n) if (depth[s] > 0f && !seen[s]) {
         var head = 0
         var tail = 1
         var most = 0f
+        parts++
         queue[0] = s; seen[s] = true
         while (head < tail) {
             val i = queue[head++]
@@ -225,18 +233,28 @@ fun logo(d: Drawable): Bitmap {
         }
     }
     var ink = 0
+    val line = BooleanArray(n * n)
     for (i in px.indices) {
         val on1 = if (wide[i]) depth[i] <= t || room[i] > (t * .4f) * (t * .4f) else middle[i] <= t * t / 4
-        px[i] = if (on1 && (depth[i] > 0f || !wide[i] && middle[i] <= t * t / 4)) { ink++; Color.WHITE } else 0
+        px[i] = if (on1 && (depth[i] > 0f || !wide[i] && middle[i] <= t * t / 4)) { ink++; line[i] = true; Color.WHITE } else 0
     }
-    if (ink > n * n * .2f) return small(monoIcon(d)) // zu viele Kanten, das wäre nur Gekritzel
+    if (auto) {
+        // Grenzwerte an rund 50 bekannten Logos abgeglichen
+        val gap = distance(n) { !line[it] }
+        val near = distance(n) { line[it] }
+        val fat = gap.count { it > (t * .72f) * (t * .72f) }
+        var shape = 0
+        var lost = 0
+        for (i in px.indices) if (depth[i] > 0f) { shape++; if (!wide[i] && near[i] > t * t) lost++ }
+        if (ink == 0 || parts > 6 || fat > ink * .025f || ink > n * n * .098f || lost > shape * .03f) return small(monoIcon(d))
+    }
     val big = Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
     return Bitmap.createScaledBitmap(big, n / 2, n / 2, true)
 }
 
 /** Graustufen-Icon auf die optische Größe der Linien-Logos verkleinert. */
 private fun small(b: Bitmap): Bitmap = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).also {
-    val e = b.width * .21f
+    val e = b.width * .19f
     Canvas(it).drawBitmap(b, null, RectF(e, e, b.width - e, b.height - e), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
 }
 
