@@ -79,6 +79,7 @@ fun Modifier.liquidClock(time: String, wall: Wall?, rest: Offset?, at: (() -> Of
     val aa = Paint.ANTI_ALIAS_FLAG
     val back = if (wall != null && at != null) Paint(aa or Paint.FILTER_BITMAP_FLAG) else null
     val shader = if (back != null) BitmapShader(wall!!.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) else null
+    val lens = if (android.os.Build.VERSION.SDK_INT >= 33 && wall != null && at != null) Lens.shape(wall, shape, w, h, density, 0x70FFFFFF, 0x4DFFFFFF) else null
     val m = Matrix()
     val front = wall?.front?.takeIf { rest != null && at != null && wall.covers(rest.x, rest.y + y0, rest.x + w, rest.y + h) }
     val cut = Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt(); xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
@@ -97,6 +98,9 @@ fun Modifier.liquidClock(time: String, wall: Wall?, rest: Offset?, at: (() -> Of
             c.translate(0f, 3 * density)
             c.drawPath(shape, shade)
             c.restore()
+            if (lens != null) {
+                if (android.os.Build.VERSION.SDK_INT >= 33) { lens.move(at!!()); c.drawPath(shape, lens.paint) }
+            } else {
             if (back != null && shader != null) {
                 val o = at!!()
                 m.setScale(wall!!.w / wall.blur.width.toFloat(), wall.h / wall.blur.height.toFloat())
@@ -111,6 +115,7 @@ fun Modifier.liquidClock(time: String, wall: Wall?, rest: Offset?, at: (() -> Of
             c.drawPath(shape, sheen)
             c.drawPath(shape, rim)
             c.restore()
+            }
             if (front != null) {
                 val o = at!!()
                 m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())

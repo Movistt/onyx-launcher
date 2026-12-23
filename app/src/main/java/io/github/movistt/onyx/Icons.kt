@@ -7,6 +7,7 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.PathParser
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -134,32 +135,6 @@ fun squircle(size: Float, n: Float = 4.6f): android.graphics.Path = android.grap
     close()
 }
 
-/** Quadrat des Abstands jedes Bildpunkts zum nächsten Punkt, für den on gilt (Felzenszwalb). */
-private fun distance(n: Int, on: (Int) -> Boolean): FloatArray {
-    val far = 1e12f
-    val f = FloatArray(n * n) { if (on(it)) 0f else far }
-    val v = IntArray(n)
-    val z = FloatArray(n + 1)
-    val row = FloatArray(n)
-    fun pass(start: Int, step: Int) {
-        for (i in 0 until n) row[i] = f[start + i * step]
-        var k = 0
-        v[0] = 0; z[0] = -far; z[1] = far
-        for (q in 1 until n) {
-            fun cut(p: Int) = ((row[q] + q * q) - (row[p] + p * p)) / (2f * (q - p))
-            var x = cut(v[k])
-            while (k > 0 && x <= z[k]) { k--; x = cut(v[k]) }
-            k++
-            v[k] = q; z[k] = x; z[k + 1] = far
-        }
-        k = 0
-        for (q in 0 until n) { while (z[k + 1] < q) k++; val d = q - v[k]; f[start + q * step] = d * d + row[v[k]] }
-    }
-    for (x in 0 until n) pass(x, n)
-    for (y in 0 until n) pass(y * n, 1)
-    return f
-}
-
 /** Wie das Logo einer App gezeichnet wird. AUTO: eigene Originalform, sonst das freigestellte Logo aus der App. */
 enum class Look { AUTO, LINE, GRAY }
 
@@ -169,15 +144,48 @@ private const val PIC = 288
 private fun placed(w: Float, h: Float, draw: Canvas.(Float) -> Unit): Bitmap = Bitmap.createBitmap(PIC, PIC, Bitmap.Config.ARGB_8888).also {
     val k = min(PIC * .5f / kotlin.math.sqrt(w * h), PIC * .62f / max(w, h))
     Canvas(it).apply { translate((PIC - w * k) / 2, (PIC - h * k) / 2); scale(k, k); draw(k) }
+}.let { silver(it, h * min(PIC * .5f / kotlin.math.sqrt(w * h), PIC * .62f / max(w, h))) }
+
+/** Weicher Metallglanz: Verlauf von Weiß nach Grau, feines Licht an der Oberkante und ein kleiner Schatten. */
+private fun silver(b: Bitmap, h: Float): Bitmap {
+    val y0 = (PIC - h) / 2
+    val n = PIC.toFloat()
+    val light = Bitmap.createBitmap(PIC, PIC, Bitmap.Config.ARGB_8888)
+    Canvas(light).apply {
+        drawBitmap(b, 0f, 0f, null)
+        drawRect(0f, 0f, n, n, Paint().apply { color = Color.WHITE; xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN) })
+        drawBitmap(b, 0f, 3f, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) })
+    }
+    Canvas(b).drawRect(0f, 0f, n, n, Paint(Paint.DITHER_FLAG).apply {
+        shader = LinearGradient(0f, y0, 0f, y0 + h, intArrayOf(Color.WHITE, 0xFFCDD1D7.toInt(), 0xFF858B94.toInt()), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    })
+    val out = Bitmap.createBitmap(PIC, PIC, Bitmap.Config.ARGB_8888)
+    val at = IntArray(2)
+    val shade = b.extractAlpha(Paint().apply { maskFilter = BlurMaskFilter(16f, BlurMaskFilter.Blur.NORMAL) }, at)
+    Canvas(out).apply {
+        drawBitmap(shade, at[0].toFloat(), at[1] + 7f, Paint().apply { color = 0x73000000 })
+        drawBitmap(b, 0f, 0f, null)
+        drawBitmap(light, 0f, 0f, Paint().apply { alpha = 150 })
+    }
+    return out
+}
+
+private val drawn = ConcurrentHashMap<String, androidx.compose.ui.graphics.ImageBitmap>()
+
+/** Ein Symbol aus der Liste im selben Stil wie die Logos, gefüllt, wenn es das gibt. */
+fun glyphLogo(name: String): androidx.compose.ui.graphics.ImageBitmap? = drawn[name] ?: (Glyphs.path("$name-fill") ?: Glyphs.path(name))?.let { shape(it) }?.asImageBitmap()?.also { drawn[name] = it }
+
+private fun shape(path: Path): Bitmap? {
+    val p = path.asAndroidPath()
+    val b = RectF().also { p.computeBounds(it, true) }
+    return if (b.isEmpty) null else placed(b.width(), b.height()) { translate(-b.left, -b.top); drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
 }
 
 /** Das Logo einer App ohne Hintergrund. */
 fun appLogo(d: Drawable, pkg: String, label: String, look: Look): Bitmap {
     if (look == Look.LINE) return lines(d)
-    if (look == Look.AUTO) Brands.path(pkg, label)?.asAndroidPath()?.let { p ->
-        val b = RectF().also { p.computeBounds(it, true) }
-        if (!b.isEmpty) return placed(b.width(), b.height()) { translate(-b.left, -b.top); drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
-    }
+    if (look == Look.AUTO) Brands.path(pkg, label)?.let { shape(it) }?.let { return it }
     return free(d, look == Look.AUTO)
 }
 
@@ -251,7 +259,7 @@ private fun lines(d: Drawable): Bitmap {
     // Entschieden wird je zusammenhängender Form, damit sich in einem Logo nichts mischt.
     val t = n * .029f
     val deep = t * 1.7f
-    val inside = distance(n) { !on(px[it]) }
+    val inside = distance(n, n) { !on(px[it]) }
     val depth = FloatArray(n * n) { kotlin.math.sqrt(inside[it]) }
     val wide = BooleanArray(n * n)
     val seen = BooleanArray(n * n)
@@ -268,8 +276,8 @@ private fun lines(d: Drawable): Bitmap {
         }
         if (most > deep) for (q in 0 until tail) wide[queue[q]] = true
     }
-    val room = distance(n) { depth[it] > t * 1.35f }
-    val middle = distance(n) { i ->
+    val room = distance(n, n) { depth[it] > t * 1.35f }
+    val middle = distance(n, n) { i ->
         val x = i % n
         val y = i / n
         if (x == 0 || y == 0 || x == n - 1 || y == n - 1 || wide[i] || depth[i] <= t * .25f) false else {

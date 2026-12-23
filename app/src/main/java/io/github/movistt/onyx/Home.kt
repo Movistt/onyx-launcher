@@ -172,7 +172,8 @@ fun HomeScreen(ui: Ui) {
                 }
                 if (store.hint && store.wall != null && store.items.none { it.page >= 0 && (it.kind == Kind.APP || it.kind == Kind.FOLDER) }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (intro.value / INTRO).coerceIn(0f, 1f) * (1 - pos()).coerceIn(0f, 1f) })
 
-                // Dock: vier Icons frei auf dem Hintergrund
+                // Dock: vier Icons auf einer Glasfläche
+                DockGlass(ui, geo, pos)
                 store.items.filter { it.page < 0 }.forEach { i ->
                     key(i.id) {
                         val r = geo.rect(i)
@@ -182,7 +183,7 @@ fun HomeScreen(ui: Ui) {
                         }, null)
                     }
                 }
-                if (ui.sel == null) Pill(ui, geo, store.pages)
+                if (ui.sel == null) Dots(ui, geo, store.pages)
             }
         }
 
@@ -199,7 +200,7 @@ fun HomeScreen(ui: Ui) {
         if (blur > .01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = blur }.background(Color(0x6B000000)))
         ui.over?.let { Overlay(ui, geo, it) }
         ui.toast?.let { t ->
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.pillY + 8 * geo.dp)).background(Panel, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.dotsY + 8 * geo.dp)).background(Panel, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
         }
     }
 }
@@ -236,7 +237,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val type = Own.valueOf(i.key)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
     } else {
         val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
         Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
@@ -246,18 +247,30 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
     }
 }
 
+/** Seitenpunkte, nur beim Wischen zu sehen. */
 @Composable
-private fun Pill(ui: Ui, geo: Geo, pages: Int) {
-    val d = LocalDensity.current
-    val moving = ui.pager.isScrollInProgress
-    val w = 100.dp
-    val x = geo.W / 2 - with(d) { w.toPx() } / 2
-    Row(Modifier.offset { IntOffset(x.roundToInt(), geo.pillY.roundToInt()) }.size(w, 34.dp)
-        .glass(roundPath(999f), Color(0x8C222328), Color(0x8C18181C), ui.store.wallAt(ui.page)) { Offset(x, geo.pillY) }
-        .clip(CircleShape).clickable { ui.over = Over.Search }.semantics { contentDescription = "Apps suchen" }, Arrangement.Center, Alignment.CenterVertically) {
-        if (moving) repeat(pages) { Box(Modifier.padding(horizontal = 4.dp).size(7.dp).background(if (it == ui.pager.currentPage) Color.White else Color(0x66FFFFFF), CircleShape)) }
-        else { Glyph("magnifying-glass", 16.dp); Spacer(Modifier.width(6.dp)); T("Suchen", 13.5.dp, w = 500) }
+private fun Dots(ui: Ui, geo: Geo, pages: Int) {
+    val show by animateFloatAsState(if (pages > 1 && ui.pager.isScrollInProgress) 1f else 0f, tween(260), label = "punkte")
+    if (show > .01f) Row(Modifier.offset { IntOffset(0, geo.dotsY.roundToInt()) }.fillMaxWidth().height(12.dp).graphicsLayer { alpha = show }, Arrangement.Center, Alignment.CenterVertically) {
+        repeat(pages) { Box(Modifier.padding(horizontal = 4.dp).size(7.dp).background(if (it == ui.pager.currentPage) Color.White else Color(0x66FFFFFF), CircleShape)) }
     }
+}
+
+/** Glasfläche hinter den vier Dock-Apps. Beim Wischen blendet sie mit dem Hintergrund über. */
+@Composable
+private fun DockGlass(ui: Ui, geo: Geo, pos: () -> Float) {
+    val d = LocalDensity.current
+    val r = geo.dockH * .42f
+    val left by remember { derivedStateOf { pos().coerceAtLeast(0f).toInt() } }
+    val a = ui.store.wallAt(left)
+    val b = ui.store.wallAt(left + 1)
+    val spot = Offset(geo.dockX, geo.dockY)
+    @Composable fun pane(w: Wall?, fade: () -> Float) = Box(Modifier.offset { IntOffset(spot.x.roundToInt(), spot.y.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, with(d) { geo.dockH.toDp() })
+        .graphicsLayer { alpha = fade() }.glass(roundPath(r), Color(0x26FFFFFF), Color(0x4D101216), w, r) { spot })
+    pane(a) { 1f }
+    if (b != null && b !== a) pane(b) { (pos() - left).coerceIn(0f, 1f) }
+    // Suche für die Sprachausgabe, alle anderen wischen nach oben
+    Box(Modifier.offset { IntOffset(spot.x.roundToInt(), geo.dotsY.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, 1.dp).semantics { contentDescription = "Apps suchen"; role = Role.Button; onClick { ui.over = Over.Search; true } })
 }
 
 @Composable
@@ -284,7 +297,7 @@ private fun SelectBar(ui: Ui, geo: Geo, sel: Set<Long>) {
     val store = ui.store
     val d = LocalDensity.current
     fun need(n: Int, f: () -> Unit) { if (sel.size < n) ui.toast = if (n > 1) "Wähle mindestens zwei Apps" else "Tipp zuerst Apps an" else f() }
-    Row(Modifier.offset { IntOffset(geo.dockX.roundToInt(), (geo.pillY - 6 * geo.dp).roundToInt()) }.width(with(d) { (geo.W - 2 * geo.dockX).toDp() }).height(46.dp).background(Panel, CircleShape).padding(start = 14.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    Row(Modifier.offset { IntOffset(geo.dockX.roundToInt(), (geo.dockY - 50 * geo.dp).roundToInt()) }.width(with(d) { (geo.W - 2 * geo.dockX).toDp() }).height(46.dp).background(Panel, CircleShape).padding(start = 14.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         T("${sel.size} gewählt", 13.dp, w = 500)
         @Composable fun act(t: String, f: () -> Unit) = Box(Modifier.fillMaxHeight().clickable(onClick = f).padding(horizontal = 6.dp), Alignment.Center) { T(t, 13.dp, w = 600) }
         act("Ordner") { need(2) {

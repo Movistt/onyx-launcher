@@ -70,9 +70,10 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     val dockH = s + H * .026f
     val dockY = H - bottom - 6 * dp - dockH
     val dockX = W * .03f
-    val pillY = dockY - 48 * dp
+    /** Höhe der Seitenpunkte, die nur beim Wischen erscheinen. */
+    val dotsY = dockY - 24 * dp
     val gridTop = top + 6 * dp
-    val ch = (pillY - 10 * dp - gridTop) / ROWS
+    val ch = (dotsY - 12 * dp - gridTop) / ROWS
     val lab = if (names) 19 * dp else 0f
     fun x(c: Int) = side + c * cw + (cw - s) / 2
     fun y(r: Int) = gridTop + r * ch + (ch - s - lab) / 2
@@ -82,11 +83,16 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
 }
 
 /**
- * Schwarzes Glas: unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf und eine Haarlinie mit 9 % Weiß.
+ * Glas: ab Android 13 als Linse (siehe Lens), wenn radius angegeben ist. Sonst ein unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf und eine Haarlinie mit 9 % Weiß.
  * at liefert die Position auf dem Bildschirm. Sie wird erst beim Zeichnen gelesen, damit Wischen nichts neu aufbaut.
  */
-fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, at: (() -> Offset)? = null): Modifier = drawWithCache {
+fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, radius: Float = -1f, at: (() -> Offset)? = null): Modifier = drawWithCache {
     val shape = path(size.width, size.height)
+    if (android.os.Build.VERSION.SDK_INT >= 33 && wall != null && at != null && radius >= 0) {
+        val lens = Lens.round(wall, size.width, size.height, radius, density, top.toArgb(), low.toArgb())
+        val round = shape.asAndroidPath()
+        return@drawWithCache onDrawBehind { lens.move(at()); drawContext.canvas.nativeCanvas.drawPath(round, lens.paint) }
+    }
     val fill = Brush.linearGradient(0f to top, .66f to low, start = Offset(size.width * .25f, 0f), end = Offset(size.width * .75f, size.height))
     val paint = if (wall != null && at != null) android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG) else null
     val shader = if (paint != null) BitmapShader(wall!!.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) else null
@@ -113,14 +119,14 @@ fun glassLow(black: Float) = Color(24, 24, 28, (black * 255).toInt().coerceIn(0,
 val Panel = Color(0xF018181C)
 val Hair = Color(0x17FFFFFF)
 
-/** Icon einer App oder eines Ordners, frei auf dem Hintergrund. glyph = null zeigt das Original-Logo als Linie. */
+/** Icon einer App oder eines Ordners, frei auf dem Hintergrund. glyph = null zeigt das Logo der App. */
 @Composable
 fun IconTile(store: Store, app: AppInfo?, glyph: String?, size: Dp, modifier: Modifier = Modifier) {
     Box(modifier.size(size), Alignment.Center) {
-        if (glyph != null || app == null) Glyph(glyph ?: "folder-open", size * .62f, color = Ice)
+        if (glyph != null || app == null) glyphLogo(glyph?.ifEmpty { null } ?: "folder-open")?.let { Image(it, null, Modifier.requiredSize(size * 1.12f), filterQuality = FilterQuality.High) }
         else {
             val img by produceState(store.cachedIcon(app), app.key, store.iconTick) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.loadIcon(app) } }
-            img?.let { Image(it, null, Modifier.requiredSize(size * 1.12f), filterQuality = FilterQuality.High, colorFilter = ColorFilter.tint(Ice, BlendMode.Modulate)) }
+            img?.let { Image(it, null, Modifier.requiredSize(size * 1.12f), filterQuality = FilterQuality.High) }
         }
     }
 }

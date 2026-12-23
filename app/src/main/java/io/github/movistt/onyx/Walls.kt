@@ -13,7 +13,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /** Hintergrund, einmal scharf und einmal klein und unscharf für das Glas. front deckt ab, was vor der Uhr steht. */
-class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mask: Bitmap?) {
+class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mask: Bitmap?, private val own: Boolean) {
     val front: Bitmap? = mask?.extractAlpha()
     private val cw = 90
     private val ch = max(1, cw * h / w)
@@ -28,7 +28,7 @@ class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mas
             all++; if (on) hit++
             if (y < (t + (b - t) * .45f) / h * ch) { up++; if (on) upHit++ }
         }
-        return all > 0 && up > 0 && clockFits(hit / all.toFloat(), upHit / up.toFloat())
+        return all > 0 && up > 0 && clockFits(hit / all.toFloat(), upHit / up.toFloat(), own)
     }
 }
 
@@ -37,15 +37,15 @@ class WallSet(val base: String, val own: Map<Int, String>, val img: Map<String, 
     fun at(p: Int): Wall? = img[own[p] ?: base] ?: img[base]
 }
 
-private class Scene(val top: Int, val hor: Int, val far: Int, val near: Int, val glow: Int, val seed: Long)
+private class Scene(val top: Int, val hor: Int, val far: Int, val near: Int, val glow: Int, val seed: Long, val peak: Float)
 
 object Walls {
     val names = listOf("Nebelberge", "Nacht", "Tiefschwarz", "Silber", "Nebel", "Abendrot", "Wald")
     private val scenes = mapOf(
-        "Nacht" to Scene(0x07080a, 0x2d3338, 0x262b30, 0x040506, 0xe8edf2, 42),
-        "Nebel" to Scene(0x2f3134, 0x7c7e81, 0x6a6c70, 0x0b0c0d, 0xececec, 5),
-        "Abendrot" to Scene(0x25243a, 0xa8685a, 0x745365, 0x120f18, 0xffc79c, 11),
-        "Wald" to Scene(0x22332e, 0x70836e, 0x587062, 0x09110e, 0xe6efc9, 23),
+        "Nacht" to Scene(0x07080a, 0x2d3338, 0x262b30, 0x040506, 0xe8edf2, 42, .34f),
+        "Nebel" to Scene(0x2f3134, 0x7c7e81, 0x6a6c70, 0x0b0c0d, 0xececec, 5, .62f),
+        "Abendrot" to Scene(0x25243a, 0xa8685a, 0x745365, 0x120f18, 0xffc79c, 11, .36f),
+        "Wald" to Scene(0x22332e, 0x70836e, 0x587062, 0x09110e, 0xe6efc9, 23, .56f),
     )
 
     /** „Foto“ ist das alte gemeinsame Bild, „Foto/datei.jpg“ ein eigenes. */
@@ -58,8 +58,8 @@ object Walls {
         val photo = if (name.startsWith("Foto")) photoFile(ctx, name) else null
         val shot = photo?.let { BitmapFactory.decodeFile(it.path) }?.let { fit(it, w, h) }
         val key = if (shot != null) "${photo!!.name}_${photo.lastModified()}" else if (photo != null) names[0] else name
-        val pic = File(ctx.cacheDir, "wall5_${key}_${w}x$h.jpg")
-        val mask = File(ctx.cacheDir, "front5_${key}_${w}x$h.png")
+        val pic = File(ctx.cacheDir, "wall6_${key}_${w}x$h.jpg")
+        val mask = File(ctx.cacheDir, "front6_${key}_${w}x$h.png")
         val fh = max(1, FW * h / w)
         var front = if (mask.exists()) BitmapFactory.decodeFile(mask.path) else null
         val bmp = shot ?: (if (front != null && pic.exists()) BitmapFactory.decodeFile(pic.path) else null) ?: run {
@@ -67,8 +67,8 @@ object Walls {
             draw(key, w, h, Canvas(front!!).apply { scale(FW / w.toFloat(), fh / h.toFloat()) }).also { save(it, pic, Bitmap.CompressFormat.JPEG); save(front!!, mask, Bitmap.CompressFormat.PNG) }
         }
         if (front == null) front = split(bmp, fh).also { save(it, mask, Bitmap.CompressFormat.PNG) }
-        val f = front!!.takeIf { it.width == FW && key != "Tiefschwarz" && key != "Silber" }
-        return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h, f)
+        val f = front!!.takeIf { it.width == FW && key != "Tiefschwarz" }
+        return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h, f, shot == null)
     }
 
     /** Das Motiv eines Fotos als Maske mit weicher Kante. Ohne klare Trennung ein Bild mit nur einem Punkt. */
@@ -100,6 +100,18 @@ object Walls {
             fill(LinearGradient(0f, 0f, W * .35f, H, intArrayOf(0xff94979d.toInt(), 0xff7d818b.toInt(), 0xff565b68.toInt(), 0xff1d2027.toInt()), floatArrayOf(0f, .35f, .7f, 1f), Shader.TileMode.CLAMP))
             fill(RadialGradient(W * .1f, H * .3f, W * .9f, 0x29ffffff, 0x00ffffff, Shader.TileMode.CLAMP))
             fill(RadialGradient(0f, H * .85f, W * .8f, 0x38000000, 0, Shader.TileMode.CLAMP))
+            // Zwei Dünen: helle Seite im Licht, dunkle Seite hinter dem geschwungenen Kamm
+            fun dune(line: Path.() -> Unit, y0: Float, y1: Float, a: Int, c: Int) {
+                val path = Path().apply { line(); lineTo(W, H); lineTo(0f, H); close() }
+                p.shader = LinearGradient(0f, H * y0, 0f, H * y1, a, c, Shader.TileMode.CLAMP)
+                g.drawPath(path, p)
+                front?.drawPath(path, solid)
+            }
+            dune({ moveTo(0f, H * .43f); cubicTo(W * .25f, H * .41f, W * .42f, H * .29f, W * .62f, H * .285f); cubicTo(W * .76f, H * .30f, W * .86f, H * .37f, W, H * .385f) }, .285f, .62f, 0xff8d919a.toInt(), 0xff3d414b.toInt())
+            p.shader = LinearGradient(0f, H * .285f, 0f, H * .60f, 0xff3b3f49.toInt(), 0xff23262d.toInt(), Shader.TileMode.CLAMP)
+            g.drawPath(Path().apply { moveTo(W * .62f, H * .285f); cubicTo(W * .76f, H * .30f, W * .86f, H * .37f, W, H * .385f); lineTo(W, H * .66f); cubicTo(W * .8f, H * .60f, W * .50f, H * .56f, W * .56f, H * .45f); cubicTo(W * .60f, H * .38f, W * .66f, H * .33f, W * .62f, H * .285f); close() }, p)
+            dune({ moveTo(0f, H * .56f); cubicTo(W * .3f, H * .53f, W * .55f, H * .66f, W, H * .60f) }, .54f, 1f, 0xff555963.toInt(), 0xff15171b.toInt())
+            p.shader = null
             return b
         }
         fun o(c: Int) = c or 0xff000000.toInt()
@@ -125,7 +137,9 @@ object Walls {
             while (x <= W + 2) {
                 var y = 0f
                 for ((f, ph, a) in waves) y += a * (1 - 2 * abs(sin(x / W * f * 1.7f + ph)))
-                path.lineTo(x, base + y * amp * .6f)
+                // Die zweite Kette hat einen Gipfel, der in die Uhr ragt
+                val u = if (l == 1) H * .235f * max(0f, 1 - abs(x / W - s.peak) / .42f).pow(1.12f) else 0f
+                path.lineTo(x, base - u + y * amp * .6f * (1 - u / H * 1.6f))
                 x += 2
             }
             path.lineTo(W + 2, H)
@@ -151,7 +165,7 @@ object Walls {
         val solid = Paint(Paint.ANTI_ALIAS_FLAG)
         val ridges = listOf(
             Ridge(0.415f, 0.05f, listOf(), 0xff2b3139.toInt(), 0xff343b44.toInt()),
-            Ridge(0.5f, 0.11f, listOf(floatArrayOf(0.64f, 0.46f, 0.235f), floatArrayOf(0.24f, 0.32f, 0.1f)), 0xff1c2025.toInt(), 0xff323841.toInt()),
+            Ridge(0.5f, 0.11f, listOf(floatArrayOf(0.64f, 0.46f, 0.275f), floatArrayOf(0.24f, 0.32f, 0.1f)), 0xff1c2025.toInt(), 0xff323841.toInt()),
             Ridge(0.6f, 0.08f, listOf(floatArrayOf(0.12f, 0.35f, 0.06f)), 0xff16191e.toInt(), 0xff242930.toInt()),
             Ridge(0.7f, 0.085f, listOf(), 0xff111317.toInt(), 0xff1b1e23.toInt()),
             Ridge(0.8f, 0.09f, listOf(), 0xff0c0d10.toInt(), 0xff131519.toInt()),

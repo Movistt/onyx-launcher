@@ -14,6 +14,33 @@ private fun b(c: Int) = c and 255
 private fun a(c: Int) = c ushr 24
 private fun lum(c: Int) = (.21f * r(c) + .72f * g(c) + .07f * b(c)) / 255
 
+/** Quadrat des Abstands jedes Bildpunkts zum nächsten Punkt, für den on gilt (Felzenszwalb). */
+fun distance(w: Int, h: Int, on: (Int) -> Boolean): FloatArray {
+    val far = 1e12f
+    val f = FloatArray(w * h) { if (on(it)) 0f else far }
+    val most = max(w, h)
+    val v = IntArray(most)
+    val z = FloatArray(most + 1)
+    val row = FloatArray(most)
+    fun pass(start: Int, step: Int, n: Int) {
+        for (i in 0 until n) row[i] = f[start + i * step]
+        var k = 0
+        v[0] = 0; z[0] = -far; z[1] = far
+        for (q in 1 until n) {
+            fun cut(p: Int) = ((row[q] + q * q) - (row[p] + p * p)) / (2f * (q - p))
+            var x = cut(v[k])
+            while (k > 0 && x <= z[k]) { k--; x = cut(v[k]) }
+            k++
+            v[k] = q; z[k] = x; z[k + 1] = far
+        }
+        k = 0
+        for (q in 0 until n) { while (z[k + 1] < q) k++; val d = q - v[k]; f[start + q * step] = d * d + row[v[k]] }
+    }
+    for (x in 0 until w) pass(x, w, h)
+    for (y in 0 until h) pass(y * w, 1, w)
+    return f
+}
+
 /** Empfindlichkeiten: größter Schritt zum Nachbarn, größter Abstand zur Himmelsfarbe, Anpassung an Verläufe. */
 private val TRIES = arrayOf(floatArrayOf(11f, 46f, .015f), floatArrayOf(8f, 36f, .012f), floatArrayOf(6f, 30f, .01f), floatArrayOf(5f, 24f, .008f), floatArrayOf(4f, 18f, .008f), floatArrayOf(8f, 26f, .004f))
 
@@ -91,8 +118,8 @@ fun foreground(px: IntArray, w: Int, h: Int): BooleanArray? {
     return best
 }
 
-/** Passt die Uhr hinter das Motiv? Etwas muss verdeckt sein, aber die Ziffern bleiben oben frei und lesbar. */
-fun clockFits(covered: Float, coveredTop: Float) = covered in .025f..0.45f && coveredTop < .08f
+/** Passt die Uhr hinter das Motiv? Etwas muss verdeckt sein, aber die Ziffern bleiben oben frei und lesbar. own = mitgelieferte Bilder. */
+fun clockFits(covered: Float, coveredTop: Float, own: Boolean = false) = covered in (if (own) .004f else .025f)..0.45f && coveredTop < (if (own) .2f else .08f)
 
 /**
  * Stellt das Logo eines App-Icons frei und macht es zu ruhigen Graustufen: Die Hintergrundfarbe verschwindet auch in
