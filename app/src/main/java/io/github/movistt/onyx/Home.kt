@@ -162,11 +162,9 @@ fun HomeScreen(ui: Ui) {
                         }
                     }
                 }
-                if (store.hint && store.wall != null && store.items.none { it.page == 0 && it.r > 4 }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (intro.value / INTRO).coerceIn(0f, 1f) * (1 - pos()).coerceIn(0f, 1f) })
+                if (store.hint && store.wall != null && store.items.none { it.page >= 0 && (it.kind == Kind.APP || it.kind == Kind.FOLDER) }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (intro.value / INTRO).coerceIn(0f, 1f) * (1 - pos()).coerceIn(0f, 1f) })
 
-                // Dock
-                Box(Modifier.offset { IntOffset(geo.dockX.roundToInt(), geo.dockY.roundToInt()) }.size(px(W - 2 * geo.dockX), px(geo.dockH))
-                    .glass(roundPath(geo.s * .27f + geo.H * .013f), Color(0x30F2F4F8), Color(0x1FF2F4F8), store.wall) { Offset(geo.dockX, geo.dockY) })
+                // Dock: vier Icons frei auf dem Hintergrund
                 store.items.filter { it.page < 0 }.forEach { i ->
                     key(i.id) {
                         val r = geo.rect(i)
@@ -218,7 +216,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
             onLongClick { ui.over = Over.Menu(i, null, r); true }
             if (picked != null) selected = picked
         }) {
-            IconTile(store, app, if (app != null) store.glyphOf(app) else i.glyph, s, Modifier.graphicsLayer { rotationZ = turn?.value ?: 0f }, at = if (i.page < 0) null else at)
+            IconTile(store, app, if (app != null) store.glyphOf(app) else i.glyph, s, Modifier.graphicsLayer { rotationZ = turn?.value ?: 0f })
             if (geo.names && i.page >= 0) T(label, 11.5.dp, Modifier.offset(x = 0.dp, y = s + 3.dp).wrapContentWidth(Alignment.CenterHorizontally, unbounded = true).width(with(d) { (geo.cw - 4 * geo.dp).toDp() }), w = 500, align = TextAlign.Center, shadow = true)
             if (picked != null) Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-6).dp).size(22.dp).background(if (picked) Color.White else Color(0xB3141517), CircleShape).border(1.5.dp, Color.White, CircleShape), Alignment.Center) { if (picked) Glyph("check-circle", 22.dp, color = Ink) }
         }
@@ -230,7 +228,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val type = Own.valueOf(i.key)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wall, at) else if (type == Own.ROUND) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wall, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wall, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wall, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
     } else {
         val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
         Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
@@ -247,7 +245,7 @@ private fun Pill(ui: Ui, geo: Geo, pages: Int) {
     val w = 100.dp
     val x = geo.W / 2 - with(d) { w.toPx() } / 2
     Row(Modifier.offset { IntOffset(x.roundToInt(), geo.pillY.roundToInt()) }.size(w, 34.dp)
-        .glass(roundPath(999f), Color(0x30F2F4F8), Color(0x1FF2F4F8), ui.store.wall) { Offset(x, geo.pillY) }
+        .glass(roundPath(999f), Color(0x8C222328), Color(0x8C18181C), ui.store.wall) { Offset(x, geo.pillY) }
         .clip(CircleShape).clickable { ui.over = Over.Search }.semantics { contentDescription = "Apps suchen" }, Arrangement.Center, Alignment.CenterVertically) {
         if (moving) repeat(pages) { Box(Modifier.padding(horizontal = 4.dp).size(7.dp).background(if (it == ui.pager.currentPage) Color.White else Color(0x66FFFFFF), CircleShape)) }
         else { Glyph("magnifying-glass", 16.dp); Spacer(Modifier.width(6.dp)); T("Suchen", 13.5.dp, w = 500) }
@@ -256,9 +254,9 @@ private fun Pill(ui: Ui, geo: Geo, pages: Int) {
 
 @Composable
 private fun Hint(ui: Ui, modifier: Modifier) {
-    Column(modifier.fillMaxWidth().padding(horizontal = 28.dp).pointerInput(Unit) { detectTapGestures { } }.background(Color(0xF2141517), RoundedCornerShape(26.dp)).padding(20.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 28.dp).pointerInput(Unit) { detectTapGestures { } }.background(Color(0xFF18181C), RoundedCornerShape(26.dp)).border(1.dp, Hair, RoundedCornerShape(26.dp)).padding(20.dp)) {
         T("Willkommen bei Onyx", 18.dp, w = 600, system = true)
-        for ((g, t) in listOf("plus-circle" to "Freie Stelle halten: Apps und Widgets hinzufügen", "magnifying-glass" to "Nach oben wischen: alle Apps und Suche", "folder-simple" to "App auf App ziehen: Ordner"))
+        for ((g, t) in listOf("plus-circle" to "Länger drücken: Apps und Widgets hinzufügen", "magnifying-glass" to "Nach oben wischen: alle Apps und Suche", "folder-simple" to "App auf App ziehen: Ordner"))
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) { Glyph(g, 20.dp); Spacer(Modifier.width(12.dp)); T(t, 14.dp, color = Color(0xFFDADCDF), lines = 2, system = true) }
         Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(8.dp)) {
             if (!ui.store.isDefault) Button("Als Standard festlegen", true) { ui.store.hintDone(); ui.act.askDefault() }
@@ -269,8 +267,8 @@ private fun Hint(ui: Ui, modifier: Modifier) {
 
 @Composable
 fun Button(text: String, main: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) =
-    Box(modifier.heightIn(min = 44.dp).clip(CircleShape).background(if (main) Color.White else Color(0x24FFFFFF)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), Alignment.Center) {
-        T(text, 14.dp, w = 600, color = if (main) Ink else Color.White, align = TextAlign.Center, system = true)
+    Box(modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (main) Color(0xFF2A2B31) else Color(0x14FFFFFF)).then(if (main) Modifier.border(1.dp, Color(0x3DFFFFFF), CircleShape) else Modifier).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), Alignment.Center) {
+        T(text, 14.dp, w = 600, color = if (main) Color.White else Soft, align = TextAlign.Center, system = true)
     }
 
 @Composable
@@ -287,7 +285,7 @@ private fun SelectBar(ui: Ui, geo: Geo, sel: Set<Long>) {
         } }
         act("Seite →") { need(1) { val p = store.moveTo(sel, ui.page + 1); ui.sel = null; ui.go(p) } }
         act("Entfernen") { need(1) { store.remove(sel); ui.sel = null } }
-        Box(Modifier.height(34.dp).clip(CircleShape).background(Color.White).clickable { ui.sel = null }.padding(horizontal = 14.dp), Alignment.Center) { T("Fertig", 13.dp, w = 600, color = Ink) }
+        Box(Modifier.height(34.dp).clip(CircleShape).background(Color(0x33FFFFFF)).clickable { ui.sel = null }.padding(horizontal = 14.dp), Alignment.Center) { T("Fertig", 13.dp, w = 600) }
     }
 }
 
@@ -319,9 +317,10 @@ fun Ui.tap(i: Item, g: Geo) {
         Kind.EXT -> {}
         Kind.OWN -> when (Own.valueOf(i.key)) {
             Own.TALL, Own.ROUND, Own.CLOCK, Own.WORDS -> leave { act.openClock() }
-            Own.CAL, Own.DAY, Own.WEEK -> leave { act.openCalendar() }
+            Own.AGENDA -> if (store.agendaOk) leave { act.openCalendar() } else act.askCalendar()
+            Own.CAL, Own.DAY, Own.WEEK, Own.STRIP, Own.DOTS -> leave { act.openCalendar() }
             Own.BAT -> leave { act.openBattery() }
-            Own.WEATHER -> over = Over.CityPick
+            Own.WEATHER, Own.SKY -> over = Over.CityPick
             Own.PHOTO -> if (i.name.isEmpty()) act.pickPhoto(i.id)
             Own.MUSIC -> if (store.musicOk) store.playerIntent()?.let { n -> leave { act.open(n) } } else over = Over.Access
         }

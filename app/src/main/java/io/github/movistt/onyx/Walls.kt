@@ -18,7 +18,7 @@ class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int)
 private class Scene(val top: Int, val hor: Int, val far: Int, val near: Int, val glow: Int, val seed: Long)
 
 object Walls {
-    val names = listOf("Nacht", "Tiefschwarz", "Silber", "Nebel", "Abendrot", "Wald")
+    val names = listOf("Nebelberge", "Nacht", "Tiefschwarz", "Silber", "Nebel", "Abendrot", "Wald")
     private val scenes = mapOf(
         "Nacht" to Scene(0x07080a, 0x2d3338, 0x262b30, 0x040506, 0xe8edf2, 42),
         "Nebel" to Scene(0x2f3134, 0x7c7e81, 0x6a6c70, 0x0b0c0d, 0xececec, 5),
@@ -29,9 +29,9 @@ object Walls {
     fun photoFile(ctx: Context) = File(ctx.filesDir, "wall_photo.jpg")
 
     fun load(ctx: Context, name: String, w: Int, h: Int): Wall {
-        val bmp = if (name == "Foto") BitmapFactory.decodeFile(photoFile(ctx).path)?.let { fit(it, w, h) } ?: draw("Nacht", w, h)
+        val bmp = if (name == "Foto") BitmapFactory.decodeFile(photoFile(ctx).path)?.let { fit(it, w, h) } ?: draw("Nebelberge", w, h)
         else {
-            val f = File(ctx.cacheDir, "wall_${name}_${w}x$h.jpg")
+            val f = File(ctx.cacheDir, "wall3_${name}_${w}x$h.jpg")
             (if (f.exists()) BitmapFactory.decodeFile(f.path) else null) ?: draw(name, w, h).also { b -> f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) } }
         }
         return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h)
@@ -45,6 +45,7 @@ object Walls {
         val H = h.toFloat()
         fun fill(s: Shader) { p.shader = s; g.drawRect(0f, 0f, W, H, p); p.shader = null }
         if (name == "Tiefschwarz") { g.drawColor(Color.BLACK); return b }
+        if (name == "Nebelberge") { mist(g, p, W, H); return b }
         val s = scenes[name]
         if (s == null) {
             fill(LinearGradient(0f, 0f, W * .35f, H, intArrayOf(0xff94979d.toInt(), 0xff7d818b.toInt(), 0xff565b68.toInt(), 0xff1d2027.toInt()), floatArrayOf(0f, .35f, .7f, 1f), Shader.TileMode.CLAMP))
@@ -85,6 +86,47 @@ object Walls {
             g.drawPath(path, p)
         }
         return b
+    }
+
+    /**
+     * Ruhige Bergketten im Nebel: oben Schiefergrau, unten Mattschwarz. Jede Kette ist am Grat dunkel und
+     * löst sich nach unten im Dunst auf, die nächste steht wieder klar davor.
+     */
+    private fun mist(g: Canvas, p: Paint, W: Float, H: Float) {
+        fun mix(a: Int, c: Int, t: Float) = Color.rgb((Color.red(a) + (Color.red(c) - Color.red(a)) * t).toInt(), (Color.green(a) + (Color.green(c) - Color.green(a)) * t).toInt(), (Color.blue(a) + (Color.blue(c) - Color.blue(a)) * t).toInt())
+        p.shader = LinearGradient(0f, 0f, 0f, H, intArrayOf(0xff20242a.toInt(), 0xff2a2f36.toInt(), 0xff16181d.toInt(), 0xff0d0d0f.toInt()), floatArrayOf(0f, .42f, .72f, 1f), Shader.TileMode.CLAMP)
+        g.drawRect(0f, 0f, W, H, p)
+        val rnd = java.util.Random(77)
+        val ridges = 6
+        for (l in 0 until ridges) {
+            val t = l / (ridges - 1f)
+            val base = H * (.47f + .4f * t)
+            val amp = H * (.075f + .035f * t)
+            // Mittelpunkt-Verschiebung ergibt natürliche, unregelmäßige Grate
+            val n = 1024
+            val y = FloatArray(n + 1)
+            y[0] = rnd.nextFloat() - .5f
+            y[n] = rnd.nextFloat() - .5f
+            var step = n
+            var rough = 1f
+            while (step > 1) {
+                var i = step / 2
+                while (i < n) { y[i] = (y[i - step / 2] + y[i + step / 2]) / 2 + (rnd.nextFloat() - .5f) * rough; i += step }
+                step /= 2
+                rough *= .5f
+            }
+            val path = Path().apply { moveTo(0f, H); for (i in 0..n) lineTo(W * i / n, base - y[i] * amp); lineTo(W, H); close() }
+            val crest = mix(0xff1f2429.toInt(), 0xff08080a.toInt(), t.pow(.75f))
+            val haze = mix(0xff363c45.toInt(), 0xff0f1013.toInt(), t.pow(.8f))
+            p.shader = LinearGradient(0f, base - amp * .5f, 0f, base + H * .13f, crest, haze, Shader.TileMode.CLAMP)
+            g.drawPath(path, p)
+        }
+        // feines Korn gegen Farbstufen in den dunklen Verläufen
+        val grain = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        grain.setPixels(IntArray(128 * 128) { if (rnd.nextBoolean()) Color.argb(rnd.nextInt(6), 255, 255, 255) else Color.argb(rnd.nextInt(8), 0, 0, 0) }, 0, 128, 0, 0, 128, 128)
+        p.shader = BitmapShader(grain, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        g.drawRect(0f, 0f, W, H, p)
+        p.shader = null
     }
 
     /** Übernimmt ein Foto, verkleinert es und dunkelt helle Bilder ab, damit weiße Symbole lesbar bleiben. */

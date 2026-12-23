@@ -14,11 +14,13 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.*
+import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -43,12 +45,15 @@ class MusicAccess : NotificationListenerService()
 class AppInfo(val key: String, val pkg: String, val label: String, val info: LauncherActivityInfo)
 class Weather(val temp: Int, val code: Int, val day: Boolean, val max: Int, val min: Int, val at: Long)
 class City(val name: String, val detail: String, val lat: Double, val lon: Double)
+class Event(val title: String, val whenText: String)
 class Song(val title: String, val artist: String, val art: ImageBitmap?, val playing: Boolean, val pos: Long, val len: Long, val at: Long, val speed: Float)
 
 enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
-    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
+    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
     DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
     val w get() = if (wide) 4 else 2
+    /** Schwebt frei auf dem Hintergrund, ohne Glasfläche. */
+    val bare get() = this == TALL || this == ROUND || this == SKY || this == STRIP || this == AGENDA
 }
 
 class Store(val ctx: Context) {
@@ -65,9 +70,9 @@ class Store(val ctx: Context) {
     var glyphs by mutableStateOf(readMap("glyphs")); private set
     var hidden by mutableStateOf(prefs.getStringSet("hidden", emptySet())!!.toSet()); private set
     private var counts by mutableStateOf(readMap("counts"))
-    var clear by mutableFloatStateOf(prefs.getFloat("clear", .65f)); private set
+    var clear by mutableFloatStateOf(prefs.getFloat("clear", .45f)); private set
     var showNames by mutableStateOf(prefs.getBoolean("showNames", false)); private set
-    var wallName by mutableStateOf(prefs.getString("wall", "Nacht")!!); private set
+    var wallName by mutableStateOf(prefs.getString("wall", "Nebelberge")!!); private set
     var hint by mutableStateOf(prefs.getBoolean("hint", true)); private set
     var wall by mutableStateOf<Wall?>(null); private set
     var iconTick by mutableIntStateOf(0); private set
@@ -78,6 +83,8 @@ class Store(val ctx: Context) {
     var alarm by mutableStateOf<String?>(null); private set
     var city by mutableStateOf(prefs.getString("city", null)?.let { JSONObject(it) }?.let { City(it.getString("name"), "", it.getDouble("lat"), it.getDouble("lon")) }); private set
     var weather by mutableStateOf(prefs.getString("weather", null)?.let { JSONObject(it) }?.let { Weather(it.getInt("t"), it.getInt("c"), it.getBoolean("d"), it.getInt("max"), it.getInt("min"), it.getLong("at")) }); private set
+    var events by mutableStateOf<List<Event>>(emptyList()); private set
+    var agendaOk by mutableStateOf(false); private set
     var song by mutableStateOf<Song?>(null); private set
     var musicOk by mutableStateOf(false); private set
     var isDefault by mutableStateOf(true); private set
@@ -94,7 +101,7 @@ class Store(val ctx: Context) {
 
     init {
         Glyphs.load(ctx)
-        growClock()
+        goCalm()
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
             override fun onPackageAdded(p: String, u: UserHandle) = refreshApps()
@@ -146,9 +153,9 @@ class Store(val ctx: Context) {
             find(Intent(MediaStore.ACTION_IMAGE_CAPTURE)) ?: find(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) ?: apps.firstOrNull { glyphFor(it.pkg, it.label) == "camera" },
             find(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)) ?: apps.firstOrNull { glyphFor(it.pkg, it.label) in setOf("google-chrome-logo", "compass") },
         )
-        update(listOf(Item(1, Kind.OWN, 0, 0, 0, 4, 3, key = Own.TALL.name), Item(2, Kind.OWN, 0, 3, 0, 2, 2, key = Own.CAL.name), Item(3, Kind.OWN, 0, 3, 2, 2, 2, key = Own.WEATHER.name)) +
+        update(calm(1) +
             dock.withIndex().filter { it.value != null }.distinctBy { it.value!!.key }.map { (i, a) -> Item(10L + i, Kind.APP, -1, 0, i, key = a!!.key) })
-        prefs.edit().putBoolean("seeded", true).apply()
+        prefs.edit().putBoolean("seeded", true).putBoolean("calm", true).apply()
     }
 
     private fun dropPackage(pkg: String) {
@@ -201,8 +208,11 @@ class Store(val ctx: Context) {
     /** Legt Apps der Reihe nach auf die nächsten freien Felder. Gibt die Seite der letzten zurück. */
     fun addApps(keys: List<String>, page: Int): Int {
         var l = items
-        var last = page
-        for (k in keys) { val (p, r, c) = l.free(page, 1, 1); l = l + Item((l.maxOfOrNull { it.id } ?: 100L) + 1, Kind.APP, p, r, c, key = k); last = p }
+        // Passen nicht alle auf eine reine Widget-Seite, bleiben sie zusammen und starten auf der nächsten
+        val open = (0 until ROWS).sumOf { r -> (0 until COLS).count { c -> l.fits(page, r, c, 1, 1) } }
+        val from = if (open < keys.size && l.none { it.page == page && it.kind != Kind.OWN && it.kind != Kind.EXT }) page + 1 else page
+        var last = from
+        for (k in keys) { val (p, r, c) = l.free(from, 1, 1); l = l + Item((l.maxOfOrNull { it.id } ?: 100L) + 1, Kind.APP, p, r, c, key = k); last = p }
         update(l)
         return last.coerceAtMost(pages - 1)
     }
@@ -229,14 +239,21 @@ class Store(val ctx: Context) {
         return last.coerceAtMost(pages - 1)
     }
 
-    /** Version 1.0 hatte die breite Uhr mit zwei Reihen. Ist die unterste Reihe frei, rückt alles darunter eins tiefer. */
-    private fun growClock() {
-        if (prefs.getBoolean("tall3", false)) return
-        prefs.edit().putBoolean("tall3", true).apply()
-        val i = items.firstOrNull { it.kind == Kind.OWN && it.key == Own.TALL.name && it.h == 2 } ?: return
-        val end = i.r + 2
-        val moved = items.map { if (it.id == i.id) it.copy(h = 3) else if (it.page == i.page && it.r >= end) it.copy(r = it.r + 1) else it }
-        if (moved.filter { it.page == i.page }.all { it.r + it.h <= ROWS }) update(moved)
+    private fun calm(from: Long) = listOf(
+        Item(from, Kind.OWN, 0, 0, 0, 4, 3, key = Own.TALL.name), Item(from + 1, Kind.OWN, 0, 3, 0, 2, 1, key = Own.SKY.name),
+        Item(from + 2, Kind.OWN, 0, 4, 0, 4, 1, key = Own.STRIP.name), Item(from + 3, Kind.OWN, 0, 5, 0, 4, 1, key = Own.AGENDA.name))
+
+    /** Version 1.2: neue ruhige erste Seite. Alles, was vorher da war, rückt eine Seite weiter, nur Uhr, Kalender und Wetter werden ersetzt. */
+    private fun goCalm() {
+        if (prefs.getBoolean("calm", false)) return
+        prefs.edit().putBoolean("calm", true).apply()
+        if (!prefs.getBoolean("seeded", false)) return
+        val old = setOf(Own.TALL, Own.ROUND, Own.CLOCK, Own.WORDS, Own.CAL, Own.WEATHER).map { it.name }
+        val rest = items.filterNot { it.page == 0 && it.kind == Kind.OWN && it.key in old }
+        val up = rest.filter { it.page == 0 }.minOfOrNull { it.r } ?: 0
+        update(calm(newId()) + rest.map { if (it.page < 0) it else it.copy(page = it.page + 1, r = if (it.page == 0) it.r - up else it.r) })
+        if (wallName == "Nacht") { wallName = "Nebelberge"; prefs.edit().putString("wall", wallName).apply() }
+        if (clear == .65f) changeClear(.45f)
     }
 
     /** Nächster Uhr-Stil. Die breite Uhr sucht sich bei Platzmangel ein freies Feld. */
@@ -315,6 +332,40 @@ class Store(val ctx: Context) {
         now = Calendar.getInstance()
         alarm = ctx.getSystemService(AlarmManager::class.java).nextAlarmClock?.triggerTime?.takeIf { it - System.currentTimeMillis() < 86_400_000 }?.let { t -> Calendar.getInstance().apply { timeInMillis = t }.let { "%d:%02d".format(it[Calendar.HOUR_OF_DAY], it[Calendar.MINUTE]) } }
         refreshWeather()
+        readAgenda()
+    }
+
+    /** Die nächsten zwei Termine der kommenden 14 Tage aus dem Kalender des Handys. */
+    fun readAgenda() {
+        agendaOk = ctx.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!agendaOk) { events = emptyList(); return }
+        scope.launch { events = withContext(Dispatchers.IO) { runCatching { nextEvents() }.getOrDefault(emptyList()) } }
+    }
+    private fun nextEvents(): List<Event> {
+        val t = System.currentTimeMillis()
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().appendPath((t - 86_400_000).toString()).appendPath((t + 14 * 86_400_000L).toString()).build()
+        val rows = mutableListOf<Triple<Long, Boolean, String>>()
+        ctx.contentResolver.query(uri, arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.ALL_DAY), CalendarContract.Instances.VISIBLE + "=1 AND " + CalendarContract.Instances.SELF_ATTENDEE_STATUS + "!=" + CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                val all = c.getInt(3) == 1
+                // ganztägige Termine stehen in UTC im Kalender
+                fun local(x: Long) = if (all) x - java.util.TimeZone.getDefault().getOffset(x) else x
+                if (local(c.getLong(2)) > t) rows += Triple(local(c.getLong(1)), all, c.getString(0).orEmpty().ifBlank { "Ohne Titel" })
+            }
+        }
+        val today = Calendar.getInstance()
+        return rows.sortedBy { it.first }.take(2).map { (at, all, title) ->
+            val d = Calendar.getInstance().apply { timeInMillis = at }
+            val next = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+            fun same(a: Calendar, b: Calendar) = a[Calendar.YEAR] == b[Calendar.YEAR] && a[Calendar.DAY_OF_YEAR] == b[Calendar.DAY_OF_YEAR]
+            Event(title, (if (at <= t || same(d, today)) "Heute" else if (same(d, next)) "Morgen" else d.de("EEEE, d. MMMM")) + if (all) ", ganztägig" else ", " + d.de("HH:mm"))
+        }
+    }
+
+    /** Legt den aktuellen Hintergrund auf den Sperrbildschirm. */
+    fun lockWall(done: (Boolean) -> Unit) {
+        val b = wall?.sharp ?: return
+        scope.launch { done(withContext(Dispatchers.IO) { runCatching { android.app.WallpaperManager.getInstance(ctx).setBitmap(b.asAndroidBitmap(), null, true, android.app.WallpaperManager.FLAG_LOCK) }.isSuccess }) }
     }
 
     private fun pick(l: List<MediaController>?) {

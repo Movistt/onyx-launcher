@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +66,51 @@ fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String =
             Own.ROUND -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
                 T(now.de("EEEE, d. MMMM"), h * .11f, Modifier.padding(bottom = h * .02f), w = 500, color = Color(0xE6FFFFFF))
                 BigTime(now.de("HH:mm"), min(h * .62f, w * .325f))
+            }
+            Own.SKY -> Column(Modifier.fillMaxSize(), Arrangement.Center) {
+                val x = store.weather
+                if (store.city == null) Row(verticalAlignment = Alignment.CenterVertically) { Glyph("cloud-sun", h * .3f, color = Ice); Spacer(Modifier.width(h * .12f)); T("Stadt wählen", h * .15f, w = 500, color = Soft) }
+                else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Glyph(x?.let { weatherGlyph(it.code, it.day) } ?: "cloud", h * .34f, color = Ice)
+                        Spacer(Modifier.width(h * .1f))
+                        T(x?.let { deg(it.temp) } ?: "–", h * .36f, w = 600, tight = -.02f, height = 1.15f)
+                    }
+                    T((x?.let { weatherText(it.code) } ?: "Lädt …").uppercase(Locale.GERMAN), h * .115f, Modifier.padding(top = h * .04f), w = 600, color = Soft, tight = .08f)
+                    if (x != null) T("${deg(x.min)} | ${deg(x.max)}", h * .125f, Modifier.padding(top = h * .02f), w = 500, color = Mute)
+                }
+            }
+            Own.STRIP -> Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                val today = (now[Calendar.DAY_OF_WEEK] + 5) % 7
+                for (i in 0..6) {
+                    val d = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, i - today) }[Calendar.DAY_OF_MONTH]
+                    val on = i == today
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        T(listOf("MO", "DI", "MI", "DO", "FR", "SA", "SO")[i], h * .115f, w = 600, color = if (on) Color.White else Mute, tight = .06f)
+                        Spacer(Modifier.height(h * .07f))
+                        Box(Modifier.size(min(h * .38f, w * .115f)).then(if (on) Modifier.border(1.2.dp, Ice, CircleShape) else Modifier), Alignment.Center) { T("$d", h * .165f, w = if (on) 600 else 500, color = if (on) Color.White else Soft) }
+                    }
+                }
+            }
+            Own.AGENDA -> Column(Modifier.fillMaxSize().padding(horizontal = w * .01f), Arrangement.spacedBy(h * .1f, Alignment.CenterVertically)) {
+                val l = if (!store.agendaOk) listOf(Event("Termine anzeigen", "Tippen und Kalender erlauben")) else store.events.ifEmpty { listOf(Event("Keine Termine", "In den nächsten 14 Tagen")) }
+                for (e in l) Row(Modifier.height(h * .38f), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(2.dp).fillMaxHeight().background(Color(0xB3FFFFFF), CircleShape))
+                    Spacer(Modifier.width(12.dp))
+                    Column { T(e.title, h * .15f, w = 500, color = Ice); T(e.whenText, h * .12f, color = Mute) }
+                }
+            }
+            Own.DOTS -> {
+                val days = now.getActualMaximum(Calendar.DAY_OF_YEAR)
+                val day = now[Calendar.DAY_OF_YEAR]
+                Column(Modifier.fillMaxSize().padding(q * .125f), Arrangement.SpaceBetween) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { T(now.de("yyyy"), q * .092f, w = 600); T("${day * 100 / days} %", q * .08f, w = 500, color = Mute) }
+                    Canvas(Modifier.fillMaxWidth().height(q * .6f)) {
+                        val cols = 21
+                        val rows = (days + cols - 1) / cols
+                        for (i in 0 until days) drawCircle(if (i + 1 == day) Color.White else if (i < day) Color(0xA6FFFFFF) else Color(0x29FFFFFF), size.width / cols * if (i + 1 == day) .42f else .28f, Offset(size.width * (i % cols + .5f) / cols, size.height * (i / cols + .5f) / rows))
+                    }
+                }
             }
             Own.CLOCK -> Column(Modifier.fillMaxSize(), Arrangement.spacedBy(q * -.12f, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 T("%02d".format(now[Calendar.HOUR_OF_DAY]), q * .43f, w = 200, tight = -.05f, height = .94f)
@@ -188,7 +234,7 @@ private fun MusicBody(store: Store, w: Dp, h: Dp, radius: Dp, onAccess: () -> Un
             if (!store.musicOk) {
                 T("Musik verbinden", h * .115f, w = 600)
                 T("Einmal Zugriff erlauben, dann siehst du hier deinen Titel.", h * .088f, color = Soft, lines = 3)
-                Box(Modifier.padding(top = h * .06f).clip(CircleShape).background(Color.White).clickable(onClick = onAccess).padding(horizontal = h * .11f, vertical = h * .05f)) { T("Einrichten", h * .09f, w = 600, color = Ink) }
+                Box(Modifier.padding(top = h * .06f).clip(CircleShape).background(Color(0x24FFFFFF)).border(1.dp, Color(0x38FFFFFF), CircleShape).clickable(onClick = onAccess).padding(horizontal = h * .11f, vertical = h * .05f)) { T("Einrichten", h * .09f, w = 600) }
                 return@Column
             }
             T(s?.title ?: "Keine Musik", h * .115f, w = 600)

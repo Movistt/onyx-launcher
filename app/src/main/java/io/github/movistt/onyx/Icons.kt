@@ -167,7 +167,7 @@ fun logo(d: Drawable): Bitmap {
 
     // Welche Punkte gehören zum Logo?
     val solid = first.filter { Color.alpha(it) > 128 }
-    if (solid.isEmpty()) return monoIcon(d)
+    if (solid.isEmpty()) return small(monoIcon(d))
     val full = solid.size > n * n * .72f
     val ground = if (full) lum(first[n * n / 2 + n / 10]) else 0f
     val ls = solid.map { lum(it) }.sorted()
@@ -184,7 +184,7 @@ fun logo(d: Drawable): Bitmap {
     }
     var x0 = n; var y0 = n; var x1 = -1; var y1 = -1; var count = 0
     for (y in 0 until n) for (x in 0 until n) if (on(first[y * n + x])) { count++; x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) }
-    if (count < n * n * .012f || (full && count > n * n * .7f)) return monoIcon(d)
+    if (count < n * n * .012f || (full && count > n * n * .7f)) return small(monoIcon(d))
 
     // gleiche optische Größe: ähnliche Fläche, aber nie breiter oder höher als 54 % der Kachel
     val w = (x1 - x0 + 1).toFloat()
@@ -229,9 +229,15 @@ fun logo(d: Drawable): Bitmap {
         val on1 = if (wide[i]) depth[i] <= t || room[i] > (t * .4f) * (t * .4f) else middle[i] <= t * t / 4
         px[i] = if (on1 && (depth[i] > 0f || !wide[i] && middle[i] <= t * t / 4)) { ink++; Color.WHITE } else 0
     }
-    if (ink > n * n * .2f) return monoIcon(d) // zu viele Kanten, das wäre nur Gekritzel
+    if (ink > n * n * .2f) return small(monoIcon(d)) // zu viele Kanten, das wäre nur Gekritzel
     val big = Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
     return Bitmap.createScaledBitmap(big, n / 2, n / 2, true)
+}
+
+/** Graustufen-Icon auf die optische Größe der Linien-Logos verkleinert. */
+private fun small(b: Bitmap): Bitmap = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).also {
+    val e = b.width * .21f
+    Canvas(it).drawBitmap(b, null, RectF(e, e, b.width - e, b.height - e), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
 }
 
 /** Das Originalbild einer App in Graustufen, auf die Squircle-Form zugeschnitten. */

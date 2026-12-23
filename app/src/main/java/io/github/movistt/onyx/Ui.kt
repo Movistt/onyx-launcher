@@ -29,6 +29,8 @@ import kotlin.math.min
 val Inter = FontFamily(listOf(200, 300, 400, 500, 600).map { Font(R.font.inter, FontWeight(it), variationSettings = FontVariation.Settings(FontVariation.weight(it))) })
 
 val Soft = Color(0xFFC3C7CC)
+val Mute = Color(0xFF92969D)
+val Ice = Color(0xFFE8EAED)
 val Ink = Color(0xFF0A0A0B)
 
 /** Text in fester Größe (Widgets) oder mit der Schriftgröße des Systems (Menüs und Listen). */
@@ -75,11 +77,12 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     fun x(c: Int) = side + c * cw + (cw - s) / 2
     fun y(r: Int) = gridTop + r * ch + (ch - s - lab) / 2
     fun rect(i: Item): Rect = if (i.page < 0) Rect(Offset(x(i.c), dockY + (dockH - s) / 2), androidx.compose.ui.geometry.Size(s, s))
+        else if (i.kind == Kind.OWN && i.h == 1) Rect(x(i.c), gridTop + i.r * ch + 6 * dp, x(i.c + i.w - 1) + s, gridTop + (i.r + 1) * ch - 6 * dp)
         else Rect(x(i.c), y(i.r), x(i.c + i.w - 1) + s, y(i.r + i.h - 1) + s)
 }
 
 /**
- * Schwarzes Glas: unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf. Bewusst ohne Rahmen.
+ * Schwarzes Glas: unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf und eine Haarlinie mit 9 % Weiß.
  * at liefert die Position auf dem Bildschirm. Sie wird erst beim Zeichnen gelesen, damit Wischen nichts neu aufbaut.
  */
 fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, at: (() -> Offset)? = null): Modifier = drawWithCache {
@@ -98,24 +101,26 @@ fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: W
             drawContext.canvas.nativeCanvas.drawPath(shape.asAndroidPath(), paint)
         }
         drawPath(shape, fill)
+        drawPath(shape, Hair, style = Stroke(density))
     }
 }
 
 fun squirclePath(w: Float, h: Float): Path = squircle(min(w, h)).asComposePath()
 fun roundPath(r: Float): (Float, Float) -> Path = { w, h -> Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, w, h, androidx.compose.ui.geometry.CornerRadius(min(r, min(w, h) / 2)))) } }
 
-fun glassTop(black: Float) = Color(74, 77, 84, (black * 255 + 8).toInt().coerceIn(0, 255))
-fun glassLow(black: Float) = Color(6, 6, 8, (black * 255).toInt().coerceIn(0, 255))
-val Panel = Color(0xE6141517)
+fun glassTop(black: Float) = Color(36, 37, 43, (black * 255).toInt().coerceIn(0, 255))
+fun glassLow(black: Float) = Color(24, 24, 28, (black * 255).toInt().coerceIn(0, 255))
+val Panel = Color(0xF018181C)
+val Hair = Color(0x17FFFFFF)
 
-/** Icon einer App oder eines Ordners. glyph = null zeigt das Original-Logo der App in Schwarz-Weiß. */
+/** Icon einer App oder eines Ordners, frei auf dem Hintergrund. glyph = null zeigt das Original-Logo als Linie. */
 @Composable
-fun IconTile(store: Store, app: AppInfo?, glyph: String?, size: Dp, modifier: Modifier = Modifier, at: (() -> Offset)? = null) {
-    if (glyph != null || app == null) {
-        val b = 1 - store.clear
-        Box(modifier.size(size).glass(::squirclePath, glassTop(b), glassLow(b), store.wall, at), Alignment.Center) { Glyph(glyph ?: "folder-open", size * .56f) }
-    } else {
-        val img by produceState(store.cachedIcon(app), app.key, store.iconTick) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.loadIcon(app) } }
-        Box(modifier.size(size).glass(::squirclePath, glassTop(1 - store.clear), glassLow(1 - store.clear), store.wall, at)) { img?.let { Image(it, null, Modifier.fillMaxSize(), filterQuality = FilterQuality.High) } }
+fun IconTile(store: Store, app: AppInfo?, glyph: String?, size: Dp, modifier: Modifier = Modifier) {
+    Box(modifier.size(size), Alignment.Center) {
+        if (glyph != null || app == null) Glyph(glyph ?: "folder-open", size * .62f, color = Ice)
+        else {
+            val img by produceState(store.cachedIcon(app), app.key, store.iconTick) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.loadIcon(app) } }
+            img?.let { Image(it, null, Modifier.requiredSize(size * 1.12f), filterQuality = FilterQuality.High, colorFilter = ColorFilter.tint(Ice, BlendMode.Modulate)) }
+        }
     }
 }

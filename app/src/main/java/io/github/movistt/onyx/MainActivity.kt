@@ -43,6 +43,12 @@ class MainActivity : ComponentActivity() {
     private val bind = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == Activity.RESULT_OK) configure() else dropPending() }
     private val simple = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
+    private val calendar = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        store.readAgenda()
+        if (!ok && !shouldShowRequestPermissionRationale(android.Manifest.permission.READ_CALENDAR)) { ui?.toast = "Erlaube den Kalender unter Berechtigungen"; ownInfo() }
+    }
+    fun askCalendar() = calendar.launch(android.Manifest.permission.READ_CALENDAR)
+
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_SCREEN_OFF) store.armed = true else rain() }
     }

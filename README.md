@@ -1,8 +1,8 @@
 # Onyx
 
-Ein ruhiger Android-Launcher mit klarem Glas und den echten App-Logos als feine Linien.
+Ein ruhiger, dunkler Android-Launcher mit Glas-Uhr und den echten App-Logos als feine Linien.
 
-<img src="docs/nacht.png" width="260" alt="Startbildschirm mit Hintergrund Nacht"> <img src="docs/abendrot.png" width="260" alt="Startbildschirm mit Hintergrund Abendrot">
+<img src="docs/start.png" width="260" alt="Startbildschirm mit Glas-Uhr"> <img src="docs/suche.png" width="260" alt="Suche mit allen Apps">
 
 ## Installieren
 
@@ -16,12 +16,12 @@ Onyx braucht Android 12 oder neuer. Updates holst du später in den Onyx-Einstel
 
 - **Nach oben wischen:** alle Apps, Suche, Rechner, Einstellungen, Websuche
 - **Nach unten wischen:** Benachrichtigungen
-- **Freie Stelle halten:** Apps und Widgets hinzufügen, Hintergrund, Einstellungen
+- **Freie Stelle oder Widget halten:** Apps und Widgets hinzufügen, Hintergrund, Einstellungen
 - **App halten:** Menü. Weiterziehen verschiebt sie, auf einer anderen App entsteht ein Ordner
 
 ## Datenschutz
 
-Keine Werbung, kein Konto, keine Statistik. Ins Internet geht Onyx nur in zwei Fällen: für das Wetter-Widget (der Ort, den du selbst wählst, geht an [Open-Meteo](https://open-meteo.com)) und wenn du auf „Nach Updates suchen“ tippst (Abfrage bei GitHub). Das Musik-Widget braucht Zugriff auf Benachrichtigungen, weil Android den laufenden Titel sonst nicht verrät. Die Benachrichtigungen selbst liest Onyx nicht.
+Keine Werbung, kein Konto, keine Statistik. Ins Internet geht Onyx nur in zwei Fällen: für das Wetter-Widget (der Ort, den du selbst wählst, geht an [Open-Meteo](https://open-meteo.com)) und wenn du auf „Nach Updates suchen“ tippst (Abfrage bei GitHub). Das Musik-Widget braucht Zugriff auf Benachrichtigungen, weil Android den laufenden Titel sonst nicht verrät. Die Benachrichtigungen selbst liest Onyx nicht. Die Termine auf dem Startbildschirm liest Onyx nur, wenn du den Kalender erlaubst. Sie bleiben auf dem Handy.
 
 ## Selbst bauen
 
