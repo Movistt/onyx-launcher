@@ -78,6 +78,8 @@ fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
         is Over.Widgets -> WidgetSheet(ui)
         is Over.Symbols -> SymbolSheet(ui, o)
         is Over.Rename -> RenameSheet(ui, o)
+        is Over.Move -> MoveSheet(ui, o)
+        is Over.Fill -> FillSheet(ui, o)
         is Over.Resize -> ResizeBar(ui, geo, o)
         Over.Search -> Search(ui)
         Over.Options -> Options(ui)
@@ -138,7 +140,7 @@ private fun Modifier.pullToClose(ui: Ui): Modifier {
 
 /** Fläche von unten mit Titel und Schließen-Knopf. */
 @Composable
-private fun Sheet(ui: Ui, title: String, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+private fun Sheet(ui: Ui, title: String, full: Boolean = false, close: () -> Unit = { ui.over = null }, content: @Composable ColumnScope.() -> Unit) {
     Scrim(ui)
     val a by appear()
     Box(Modifier.fillMaxSize().statusBarsPadding().padding(top = 24.dp).imePadding(), Alignment.BottomCenter) {
@@ -146,7 +148,7 @@ private fun Sheet(ui: Ui, title: String, full: Boolean = false, content: @Compos
             .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)).background(Color(0xFA131316)).pointerInput(Unit) { detectTapGestures { } }.navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp, top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 T(title, 21.dp, Modifier.weight(1f).semantics { heading() }, w = 600, system = true)
-                Box(Modifier.size(48.dp).clip(CircleShape).clickable { ui.over = null }.semantics { contentDescription = "Schließen" }, Alignment.Center) {
+                Box(Modifier.size(48.dp).clip(CircleShape).clickable { close() }.semantics { contentDescription = "Schließen" }, Alignment.Center) {
                     Box(Modifier.size(30.dp).background(Color(0x24FFFFFF), CircleShape), Alignment.Center) { Glyph("x", 16.dp) }
                 }
             }
@@ -249,6 +251,7 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
             addAll(shorts)
             if (key !in store.onHome) add("plus-circle", "Zum Start hinzufügen") { ui.go(store.addApps(listOf(key), ui.page)); ui.toast = "Hinzugefügt" }
             if (i != null) add("check-circle", "Mehrere auswählen") { ui.sel = setOf(i.id) }
+            if (i == null && o.folder == null) add("swap", "Würfel wechseln", false) { ui.over = Over.Move(key) }
             add("paint-brush", "Symbol ändern", false) { ui.over = Over.Symbols(null, key) }
             add("pencil-simple", "Umbenennen", false) { ui.over = Over.Rename(null, key) }
             if (o.folder != null) add("folder-simple", "Aus dem Ordner nehmen") { val f = o.folder; store.items.firstOrNull { it.id == f.id }?.let { store.replace(it.copy(kids = it.kids - key)) }; ui.go(store.addApps(listOf(key), ui.page)) }
@@ -362,7 +365,7 @@ private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x21FFFFFF), lo
 }
 
 /** Was das App-Menü gerade zeigt: Würfel, alle Apps oder einen Bereich. */
-private class Part(val title: String, val apps: List<AppInfo>)
+private class Part(val title: String, val apps: List<AppInfo>, val area: Area? = null)
 
 @Composable
 private fun Search(ui: Ui) {
@@ -375,7 +378,7 @@ private fun Search(ui: Ui) {
     val hits = remember(t, all, store.names) { if (t.isEmpty()) emptyList() else all.mapNotNull { a -> rank(store.nameOf(a), t)?.let { it to a } }.sortedBy { it.first }.map { it.second } }
     val sum = remember(t) { calc(t) }
     val sets = remember(t) { if (t.length < 2) emptyList() else SETTINGS.filter { rank(it.first, t).let { r -> r != null && r < 2 } || norm(it.second).split(' ').any { w -> w.startsWith(norm(t)) } }.take(3) }
-    val tiles = remember(all) { listOf(Part("Oft benutzt", store.often())).filter { it.apps.isNotEmpty() } + areas(all) { it.area }.map { (a, l) -> Part(a.label, l) } }
+    val tiles = remember(all, store.picks) { listOf(Part("Oft benutzt", store.often())).filter { it.apps.isNotEmpty() } + store.cubes().map { (a, l) -> Part(a.label, l, a) } }
     val a by appear()
     fun back() { q = ""; part = null; focus.clearFocus() }
     fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
@@ -393,9 +396,10 @@ private fun Search(ui: Ui) {
                 .pane(ui, 30.dp).clip(RoundedCornerShape(30.dp)), contentPadding = PaddingValues(vertical = 8.dp)) {
                 if (t.isEmpty() && open != null) {
                     item {
-                        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { back() }.semantics { contentDescription = "Zurück zu den Bereichen" }, Alignment.Center) { Glyph("arrow-left", 20.dp, color = Soft) }
-                            T(open.title, 17.dp, Modifier.padding(start = 6.dp).semantics { heading() }, w = 600, system = true)
+                            T(open.title, 17.dp, Modifier.weight(1f).padding(start = 6.dp).semantics { heading() }, w = 600, system = true)
+                            if (open.area != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); ui.over = Over.Fill(open.area) }.semantics { contentDescription = "Apps in ${open.title} einfügen" }, Alignment.Center) { Glyph("plus-circle", 22.dp, color = Soft) }
                         }
                     }
                     rows(open.apps, "a")
@@ -504,7 +508,7 @@ private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
                         val d = LocalDensity.current
                         fun add() { ui.over = null; ui.go(store.addWidget(ui.page, Kind.OWN, t.w, t.h, t.name)); ui.toast = "Widget hinzugefügt" }
                         Column(Modifier.width(w), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.bigClock(store.now.de("HH:mm"), null, null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
+                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), null, null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
                                 OwnWidget(store, t, w, high, 24.dp)
                                 Box(Modifier.matchParentSize().clip(RoundedCornerShape(24.dp)).clickable { add() }.semantics { contentDescription = "${t.label} hinzufügen" })
                             }
@@ -543,6 +547,32 @@ private fun SymbolSheet(ui: Ui, o: Over.Symbols) = Sheet(ui, "Symbol wählen", t
     }
     LazyVerticalGrid(GridCells.Adaptive(68.dp), Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
         items(Glyphs.names) { g -> Box(Modifier.padding(5.dp).aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Color(0x1FFFFFFF)).clickable { pick(g) }.semantics { contentDescription = g.replace('-', ' ') }, Alignment.Center) { Glyph(g, 32.dp) } }
+    }
+}
+
+/** In welchem Würfel liegt die App? Auch leere stehen zur Wahl, sie tauchen dann im Menü auf. */
+@Composable
+private fun MoveSheet(ui: Ui, o: Over.Move) {
+    val store = ui.store
+    val app = store.app(o.key) ?: return
+    val menu = { ui.over = Over.Search }
+    val now = store.cubes().firstOrNull { c -> c.second.any { it.key == o.key } }?.first
+    Sheet(ui, "${store.nameOf(app)} einsortieren", close = menu) {
+        BackHandler { menu() }
+        LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(bottom = 14.dp)) {
+            items(Area.entries) { a -> Line(if (a == now) "check-circle" else "folder-simple", a.label) { store.place(o.key, a); ui.toast = "Liegt jetzt in ${a.label}"; menu() } }
+            if (o.key in store.picks) item { Line("sparkle", "Automatisch einsortieren") { store.place(o.key, null); menu() } }
+        }
+    }
+}
+
+@Composable
+private fun FillSheet(ui: Ui, o: Over.Fill) {
+    val store = ui.store
+    val menu = { ui.over = Over.Search }
+    Sheet(ui, "Apps in ${o.area.label}", true, menu) {
+        BackHandler { menu() }
+        PickApps(ui, { if (it == 0) "Mindestens eine App wählen" else if (it == 1) "Fertig, 1 App" else "Fertig, $it Apps" }, remember { store.cubes().firstOrNull { it.first == o.area }?.second.orEmpty().map { it.key }.toSet() }, { it.key !in store.hidden }) { l -> store.fill(o.area, l.toSet()); menu() }
     }
 }
 

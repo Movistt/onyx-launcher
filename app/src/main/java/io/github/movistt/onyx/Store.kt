@@ -51,7 +51,7 @@ class Event(val title: String, val whenText: String)
 class Song(val title: String, val artist: String, val art: ImageBitmap?, val playing: Boolean, val pos: Long, val len: Long, val at: Long, val speed: Float)
 
 enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
-    TALL("Uhr: Groß", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
+    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
     DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
     val w get() = if (wide) 4 else 2
     /** Schwebt frei auf dem Hintergrund, ohne Glasfläche. */
@@ -68,6 +68,8 @@ class Store(val ctx: Context) {
 
     var apps by mutableStateOf<List<AppInfo>>(emptyList()); private set
     var items by mutableStateOf(readItems()); private set
+    /** Selbst gewählte Würfel im App-Menü. Ohne Eintrag sortiert Onyx die App ein. */
+    var picks by mutableStateOf(readMap("areas")); private set
     var names by mutableStateOf(readMap("names")); private set
     var glyphs by mutableStateOf(readMap("glyphs")); private set
     var hidden by mutableStateOf(prefs.getStringSet("hidden", emptySet())!!.toSet()); private set
@@ -110,7 +112,7 @@ class Store(val ctx: Context) {
     init {
         Glyphs.load(ctx)
         Brands.load(ctx)
-        BigClock.face = ctx.resources.getFont(R.font.inter)
+        Digits.face = ctx.resources.getFont(R.font.inter)
         goCalm()
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
@@ -183,6 +185,18 @@ class Store(val ctx: Context) {
         return (seen.filter { uses(it) > 0 }.sortedByDescending { uses(it) } + onHome.mapNotNull { app(it) }.filter { it.key !in hidden }).distinct().take(12)
     }
     fun count(key: String) { counts = counts + (key to ((counts[key]?.toIntOrNull() ?: 0) + 1).toString()); saveMap("counts", counts) }
+    fun areaOf(a: AppInfo) = Area.entries.firstOrNull { it.name == picks[a.key] } ?: a.area
+    /** Alle Würfel mit ihren Apps. Selbst befüllte bleiben auch mit einer einzigen App stehen. */
+    fun cubes(): List<Pair<Area, List<AppInfo>>> = apps.filter { it.key !in hidden }.let { l -> areas(l, l.filter { it.key in picks }.map { areaOf(it) }.toSet()) { areaOf(it) } }
+    /** Legt eine App in einen Würfel, null sortiert sie wieder automatisch ein. */
+    fun place(key: String, area: Area?) { picks = if (area == null) picks - key else picks + (key to area.name); saveMap("areas", picks) }
+    /** Füllt einen Würfel mit genau diesen Apps. Abgewählte gehen an ihren üblichen Platz zurück oder zu „Weitere“. */
+    fun fill(area: Area, keys: Set<String>) {
+        val had = cubes().firstOrNull { it.first == area }?.second.orEmpty().map { it.key }.toSet()
+        for (k in keys - had) place(k, area)
+        for (k in had - keys) app(k)?.let { place(k, if (it.area == area) Area.MORE else null) }
+    }
+
     fun rename(key: String, n: String) { names = if (n.isBlank()) names - key else names + (key to n.trim()); saveMap("names", names) }
     fun setGlyph(key: String, g: String?) { glyphs = if (g == null) glyphs - key else glyphs + (key to g); saveMap("glyphs", glyphs); icons.remove(key); iconTick++ }
     fun hide(key: String, on: Boolean) {

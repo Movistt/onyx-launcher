@@ -1,8 +1,8 @@
 # Onyx
 
-Ein ruhiger, dunkler Android-Launcher mit großer Uhr und den echten App-Logos in Silber.
+Ein ruhiger, dunkler Android-Launcher mit Glas-Uhr und den echten App-Logos in Silber.
 
-<img src="docs/start.png" width="260" alt="Startbildschirm mit großer Uhr"> <img src="docs/suche.png" width="260" alt="App-Menü mit Bereichen">
+<img src="docs/start.png" width="260" alt="Startbildschirm mit Glas-Uhr"> <img src="docs/suche.png" width="260" alt="App-Menü mit Bereichen">
 
 ## Installieren
 
@@ -15,6 +15,7 @@ Onyx braucht Android 12 oder neuer. Updates holst du später in den Onyx-Einstel
 ## Bedienung
 
 - **Nach oben wischen:** App-Menü mit Bereichen, Suche, Rechner, Einstellungen, Websuche. Runterwischen schließt es wieder
+- **Würfel im App-Menü:** öffnen und auf das Plus tippen, um Apps einzufügen. Oder eine App halten und „Würfel wechseln“ wählen
 - **Nach unten wischen:** Benachrichtigungen
 - **Freie Stelle oder Widget halten:** Apps und Widgets hinzufügen, Hintergrund, Einstellungen
 - **App halten:** Menü. Das Plus neben einer App-Funktion legt sie als Widget auf den Start. Weiterziehen verschiebt sie, auf einer anderen App entsteht ein Ordner

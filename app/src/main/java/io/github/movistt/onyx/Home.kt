@@ -62,6 +62,10 @@ sealed interface Over {
     data class Rename(val item: Item?, val key: String?) : Over
     data class Resize(val id: Long) : Over
     data object Search : Over
+    /** Einen Würfel für eine App wählen. */
+    data class Move(val key: String) : Over
+    /** Apps für einen Würfel wählen. */
+    data class Fill(val area: Area) : Over
     data object Options : Over
     data object AddApps : Over
     data object HiddenApps : Over
@@ -243,7 +247,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val type = Own.valueOf(i.key)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.bigClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }

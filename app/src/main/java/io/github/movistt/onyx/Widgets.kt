@@ -77,7 +77,7 @@ fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String =
     val now = store.now
     Box(Modifier.size(w, h)) {
         when (type) {
-            Own.TALL -> T(now.de("EEEE, d. MMMM"), BigClock.date(w.value).dp, Modifier.align(Alignment.TopCenter).padding(top = BigClock.top(w.value, h.value).dp), w = 500, color = Color(0xF2FFFFFF), shadow = true)
+            Own.TALL -> T(now.de("EEEE, d. MMMM"), w * .055f, Modifier.align(Alignment.TopCenter), w = 500, color = Color(0xE6FFFFFF), shadow = true)
             Own.ROUND -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
                 T(now.de("EEEE, d. MMMM"), min(h * .11f, w * .082f), Modifier.padding(bottom = h * .02f), w = 500, color = Color(0xF2FFFFFF), shadow = true)
                 BigTime(now.de("HH:mm"), min(h * .62f, w * .325f))

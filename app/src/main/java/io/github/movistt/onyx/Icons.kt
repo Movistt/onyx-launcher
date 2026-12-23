@@ -182,10 +182,16 @@ private fun shape(path: Path): Bitmap? {
     return if (b.isEmpty) null else placed(b.width(), b.height()) { translate(-b.left, -b.top); drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
 }
 
+/** Inter für gezeichnete Symbole. Die Schrift wird beim Start gesetzt, sie liegt in den Ressourcen. */
+object Digits {
+    lateinit var face: android.graphics.Typeface
+    fun ink(weight: Int, size: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = face; fontVariationSettings = "'wght' $weight"; textSize = size }
+}
+
 /** Kalenderblatt mit dem heutigen Tag. */
 private fun dayLogo(day: Int): Bitmap = placed(22f, 24f) {
     val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; strokeCap = Paint.Cap.ROUND }
-    val gone = BigClock.ink(680, 11.6f).apply { textAlign = Paint.Align.CENTER; strokeCap = Paint.Cap.ROUND; xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+    val gone = Digits.ink(680, 11.6f).apply { textAlign = Paint.Align.CENTER; strokeCap = Paint.Cap.ROUND; xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
     drawRoundRect(0f, 2.4f, 22f, 24f, 4.6f, 4.6f, fill)
     gone.strokeWidth = 1.2f
     drawLine(0f, 8f, 22f, 8f, gone)

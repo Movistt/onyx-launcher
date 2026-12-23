@@ -146,9 +146,9 @@ fun areaOf(pkg: String, category: Int): Area = AREAS[pkg] ?: when (category) {
     }
 }
 
-/** Füllt die Bereiche. Bereiche mit nur einer App wandern zu „Weitere“, das immer am Ende steht. */
-fun <A> areas(apps: List<A>, of: (A) -> Area): List<Pair<Area, List<A>>> {
-    val big = apps.groupBy(of).filter { it.value.size > 1 && it.key != Area.MORE }
+/** Füllt die Bereiche. Bereiche mit nur einer App wandern zu „Weitere“, das immer am Ende steht, außer sie stehen in [keep]. */
+fun <A> areas(apps: List<A>, keep: Set<Area> = emptySet(), of: (A) -> Area): List<Pair<Area, List<A>>> {
+    val big = apps.groupBy(of).filter { (it.value.size > 1 || it.key in keep) && it.key != Area.MORE }
     val rest = apps.filter { of(it) !in big }
     return Area.entries.mapNotNull { a -> big[a]?.let { a to it } } + if (rest.isEmpty()) emptyList() else listOf(Area.MORE to rest)
 }
