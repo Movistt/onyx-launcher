@@ -243,19 +243,11 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val type = Own.valueOf(i.key)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.bigClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
     } else if (i.kind == Kind.SHORT) {
-        val b = 1 - store.clear
         val from = store.app(i.key)?.let { store.nameOf(it) }
-        val img by produceState<ImageBitmap?>(null, i.id) { value = withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }
-        Row(modifier.semantics(mergeDescendants = true) { role = Role.Button; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at).padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(s * .86f), Alignment.Center) { img?.let { Image(it, null, Modifier.requiredSize(s * .98f), filterQuality = FilterQuality.High) } }
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                T(i.name, 14.dp, w = 600, lines = 2, height = 1.15f)
-                if (from != null) T(from, 11.5.dp, Modifier.padding(top = 2.dp), color = Soft)
-            }
-        }
+        val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }
+        Box(modifier.semantics(mergeDescendants = true) { role = Role.Button; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }.size(w, h), Alignment.CenterStart) { Loose(img, i.name, from, h) }
     } else {
         val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
         Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
@@ -397,8 +389,16 @@ private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
         if (ui.over != null) return@awaitEachGesture
         val hit = ui.hit(down.position, g)
         val slop = viewConfiguration.touchSlop
+        // Fremde Widgets dürfen selbst scrollen. Überall sonst entscheidet die Hauptrichtung, bevor der Seitenwechsel
+        // die Bewegung sieht: Bis etwa 60 Grad schräg gilt sie als Hoch- oder Runterwischen.
+        val foreign = hit?.kind == Kind.EXT
         val kind = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             while (true) {
+                if (!foreign) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull G.OTHER
+                    val m = e.position - down.position
+                    if (e.pressed && ui.sel == null && m.getDistance() > slop && steep(m.x, m.y)) { e.consume(); return@withTimeoutOrNull G.SWIPE }
+                }
                 val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull G.OTHER
                 if (c.isConsumed && hit?.kind != Kind.EXT) return@withTimeoutOrNull G.OTHER
                 if (!c.pressed) return@withTimeoutOrNull G.TAP
@@ -411,8 +411,8 @@ private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
             G.OTHER -> {}
             G.TAP -> if (hit != null) ui.tap(hit, g)
             G.SWIPE -> if (ui.sel == null) while (true) {
-                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                if (!c.pressed || c.isConsumed) break
+                val c = awaitPointerEvent(if (foreign) PointerEventPass.Main else PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                if (!c.pressed || foreign && c.isConsumed) break
                 val y = c.position.y - down.position.y
                 c.consume()
                 if (y < -48 * g.dp) { ui.over = Over.Search; break }

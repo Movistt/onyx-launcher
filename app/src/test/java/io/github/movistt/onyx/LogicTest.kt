@@ -104,4 +104,8 @@ class LogicTest {
         val l = areas(listOf("com.discord", "com.whatsapp", "com.waze", "foo.bar")) { areaOf(it, -1) }
         assertEquals(listOf(Area.SOCIAL to listOf("com.discord", "com.whatsapp"), Area.MORE to listOf("com.waze", "foo.bar")), l)
     }
+    @Test fun wischrichtung() {
+        assertTrue(steep(0f, -50f)); assertTrue(steep(40f, -40f)); assertTrue(steep(-60f, -40f))
+        assertFalse(steep(50f, 0f)); assertFalse(steep(-60f, 30f))
+    }
 }

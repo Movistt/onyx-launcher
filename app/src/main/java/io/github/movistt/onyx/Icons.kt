@@ -182,9 +182,27 @@ private fun shape(path: Path): Bitmap? {
     return if (b.isEmpty) null else placed(b.width(), b.height()) { translate(-b.left, -b.top); drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
 }
 
+/** Kalenderblatt mit dem heutigen Tag. */
+private fun dayLogo(day: Int): Bitmap = placed(22f, 24f) {
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; strokeCap = Paint.Cap.ROUND }
+    val gone = BigClock.ink(680, 11.6f).apply { textAlign = Paint.Align.CENTER; strokeCap = Paint.Cap.ROUND; xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+    drawRoundRect(0f, 2.4f, 22f, 24f, 4.6f, 4.6f, fill)
+    gone.strokeWidth = 1.2f
+    drawLine(0f, 8f, 22f, 8f, gone)
+    for (x in listOf(6f, 16f)) {
+        gone.strokeWidth = 4.2f; drawLine(x, 1.2f, x, 4.2f, gone)
+        fill.strokeWidth = 2f; drawLine(x, 1.2f, x, 4.2f, fill)
+    }
+    drawText("$day", 11f, 20.2f, gone)
+}
+
+/** Symbol für App-Funktionen, deren Name ein Gespräch meint. Sonst gilt das Bild der App. */
+fun talkGlyph(text: String) = if (listOf("chat", "nachricht", "message").any { it in norm(text) }) "chat-teardrop-dots" else null
+
 /** Das Logo einer App ohne Hintergrund. */
 fun appLogo(d: Drawable, pkg: String, label: String, look: Look): Bitmap {
     if (look == Look.LINE) return lines(d)
+    if (look == Look.AUTO && glyphFor(pkg, label) == "calendar-dots") return dayLogo(java.util.Calendar.getInstance()[java.util.Calendar.DAY_OF_MONTH])
     if (look == Look.AUTO) Brands.path(pkg, label)?.let { shape(it) }?.let { return it }
     return free(d, look == Look.AUTO)
 }

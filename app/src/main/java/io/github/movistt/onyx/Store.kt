@@ -51,7 +51,7 @@ class Event(val title: String, val whenText: String)
 class Song(val title: String, val artist: String, val art: ImageBitmap?, val playing: Boolean, val pos: Long, val len: Long, val at: Long, val speed: Float)
 
 enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
-    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
+    TALL("Uhr: Groß", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
     DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
     val w get() = if (wide) 4 else 2
     /** Schwebt frei auf dem Hintergrund, ohne Glasfläche. */
@@ -110,6 +110,7 @@ class Store(val ctx: Context) {
     init {
         Glyphs.load(ctx)
         Brands.load(ctx)
+        BigClock.face = ctx.resources.getFont(R.font.inter)
         goCalm()
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
@@ -148,7 +149,7 @@ class Store(val ctx: Context) {
     }.getOrDefault("").ifBlank { i.label.toString() }
 
     fun app(key: String): AppInfo? = apps.firstOrNull { it.key == key } ?: apps.firstOrNull { it.pkg == key.substringBefore('/') && it.key.substringAfter('#') == key.substringAfter('#') }
-    fun nameOf(a: AppInfo) = names[a.key] ?: a.label
+    fun nameOf(a: AppInfo) = names[a.key] ?: if (a.label.equals("whatsapp", true)) "WhatsApp" else a.label
     fun glyphOf(a: AppInfo): String? = glyphs[a.key]?.takeIf { it.isNotEmpty() && it[0] != '@' }
     private fun lookOf(a: AppInfo) = when (glyphs[a.key]) { "@line" -> Look.LINE; "@gray" -> Look.GRAY; else -> Look.AUTO }
     fun cachedIcon(a: AppInfo) = icons[a.key]
@@ -386,7 +387,10 @@ class Store(val ctx: Context) {
         player = null
     }
     private fun tick() {
+        val day = now[Calendar.DAY_OF_YEAR]
         now = Calendar.getInstance()
+        // Neuer Tag: Das Kalender-Symbol zeigt das Datum und wird neu gezeichnet
+        if (now[Calendar.DAY_OF_YEAR] != day) { apps.filter { glyphFor(it.pkg, it.label) == "calendar-dots" }.forEach { icons.remove(it.key) }; iconTick++ }
         alarm = ctx.getSystemService(AlarmManager::class.java).nextAlarmClock?.triggerTime?.takeIf { it - System.currentTimeMillis() < 86_400_000 }?.let { t -> Calendar.getInstance().apply { timeInMillis = t }.let { "%d:%02d".format(it[Calendar.HOUR_OF_DAY], it[Calendar.MINUTE]) } }
         refreshWeather()
         readAgenda()

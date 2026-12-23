@@ -1,8 +1,8 @@
 # Onyx
 
-Ein ruhiger, dunkler Android-Launcher mit Glas-Uhr und den echten App-Logos als feine Linien.
+Ein ruhiger, dunkler Android-Launcher mit großer Uhr und den echten App-Logos in Silber.
 
-<img src="docs/start.png" width="260" alt="Startbildschirm mit Glas-Uhr"> <img src="docs/suche.png" width="260" alt="App-Menü mit Bereichen">
+<img src="docs/start.png" width="260" alt="Startbildschirm mit großer Uhr"> <img src="docs/suche.png" width="260" alt="App-Menü mit Bereichen">
 
 ## Installieren
 

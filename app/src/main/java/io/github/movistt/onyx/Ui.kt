@@ -38,7 +38,7 @@ val Ink = Color(0xFF0A0A0B)
 fun T(text: String, size: Dp, modifier: Modifier = Modifier, w: Int = 400, color: Color = Color.White, align: TextAlign = TextAlign.Start, lines: Int = 1, tight: Float = 0f, height: Float = 1.25f, system: Boolean = false, shadow: Boolean = false) {
     val fs = if (system) size.value.sp else with(LocalDensity.current) { size.toSp() }
     BasicText(text, modifier, TextStyle(color = color, fontSize = fs, fontWeight = FontWeight(w), fontFamily = Inter, textAlign = align, letterSpacing = tight.em, lineHeight = fs * height,
-        shadow = if (shadow) Shadow(Color(0x99000000), Offset(0f, 2f), 6f) else null), overflow = TextOverflow.Ellipsis, maxLines = lines)
+        shadow = if (shadow) Shadow(Color(0xA6000000), Offset(0f, 2f), 9f) else null), overflow = TextOverflow.Ellipsis, maxLines = lines)
 }
 
 /**
@@ -67,9 +67,9 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     val s = min(W * .164f, H * .081f)
     val side = W * .046f
     val cw = (W - 2 * side) / 4
-    val dockH = s + H * .026f
-    val dockY = H - bottom - 6 * dp - dockH
-    val dockX = W * .03f
+    val dockH = s + H * .0185f
+    val dockY = H - bottom - 2 * dp - dockH
+    val dockX = W * .052f
     /** Höhe der Seitenpunkte, die nur beim Wischen erscheinen. */
     val dotsY = dockY - 24 * dp
     val gridTop = top + 6 * dp

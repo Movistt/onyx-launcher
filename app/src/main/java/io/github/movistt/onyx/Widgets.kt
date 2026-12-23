@@ -1,5 +1,6 @@
 package io.github.movistt.onyx
 
+import androidx.compose.ui.graphics.FilterQuality
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
@@ -55,6 +56,20 @@ fun weatherText(code: Int) = when (code) {
 }
 fun deg(n: Int) = "$n°".replace('-', '−')
 
+/** Symbol frei auf dem Hintergrund. Das Bild hat rundum Luft, deshalb wird es größer gezeichnet als sein Platz. */
+@Composable
+private fun LooseIcon(img: ImageBitmap?, h: Dp) = Box(Modifier.padding(end = h * .13f).size(h * .36f), Alignment.Center) { img?.let { Image(it, null, Modifier.requiredSize(h * .62f), filterQuality = FilterQuality.High) } }
+
+/** Symbol mit zwei Zeilen, ohne Kasten. So sehen Wetter und App-Funktionen gleich aus. */
+@Composable
+fun Loose(img: ImageBitmap?, title: String, sub: String?, h: Dp) = Row(verticalAlignment = Alignment.CenterVertically) {
+    LooseIcon(img, h)
+    Column {
+        T(title, h * .15f, w = 600, lines = 2, height = 1.15f, shadow = true)
+        if (sub != null) T(sub, h * .12f, Modifier.padding(top = h * .015f), w = 500, color = Ice, shadow = true)
+    }
+}
+
 /** Inhalt eines eigenen Widgets. w und h sind die Außenmaße. */
 @Composable
 fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String = "", onAccess: () -> Unit = {}) {
@@ -62,22 +77,21 @@ fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String =
     val now = store.now
     Box(Modifier.size(w, h)) {
         when (type) {
-            Own.TALL -> T(now.de("EEEE, d. MMMM"), w * .055f, Modifier.align(Alignment.TopCenter), w = 500, color = Color(0xE6FFFFFF))
+            Own.TALL -> T(now.de("EEEE, d. MMMM"), BigClock.date(w.value).dp, Modifier.align(Alignment.TopCenter).padding(top = BigClock.top(w.value, h.value).dp), w = 500, color = Color(0xF2FFFFFF), shadow = true)
             Own.ROUND -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-                T(now.de("EEEE, d. MMMM"), min(h * .11f, w * .082f), Modifier.padding(bottom = h * .02f), w = 500, color = Color(0xE6FFFFFF))
+                T(now.de("EEEE, d. MMMM"), min(h * .11f, w * .082f), Modifier.padding(bottom = h * .02f), w = 500, color = Color(0xF2FFFFFF), shadow = true)
                 BigTime(now.de("HH:mm"), min(h * .62f, w * .325f))
             }
             Own.SKY -> Column(Modifier.fillMaxSize(), Arrangement.Center) {
                 val x = store.weather
-                if (store.city == null) Row(verticalAlignment = Alignment.CenterVertically) { Glyph("cloud-sun", h * .3f, color = Ice); Spacer(Modifier.width(h * .12f)); T("Stadt wählen", h * .15f, w = 500, color = Soft) }
+                if (store.city == null) Loose(glyphLogo("cloud-sun"), "Wetter", "Stadt wählen", h)
                 else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Glyph(x?.let { weatherGlyph(it.code, it.day) } ?: "cloud", h * .34f, color = Ice)
-                        Spacer(Modifier.width(h * .1f))
-                        T(x?.let { deg(it.temp) } ?: "–", h * .36f, w = 600, tight = -.02f, height = 1.15f)
+                        LooseIcon(glyphLogo(x?.let { weatherGlyph(it.code, it.day) } ?: "cloud"), h)
+                        T(x?.let { deg(it.temp) } ?: "–", h * .36f, w = 600, tight = -.02f, height = 1.15f, shadow = true)
                     }
-                    T((x?.let { weatherText(it.code) } ?: "Lädt …").uppercase(Locale.GERMAN), h * .115f, Modifier.padding(top = h * .04f), w = 600, color = Soft, tight = .08f)
-                    if (x != null) T("${deg(x.min)} | ${deg(x.max)}", h * .125f, Modifier.padding(top = h * .02f), w = 500, color = Mute)
+                    T((x?.let { weatherText(it.code) } ?: "Lädt …").uppercase(Locale.GERMAN), h * .115f, Modifier.padding(top = h * .04f), w = 600, color = Ice, tight = .08f, shadow = true)
+                    if (x != null) T("${deg(x.min)} | ${deg(x.max)}", h * .125f, Modifier.padding(top = h * .02f), w = 500, color = Ice, shadow = true)
                 }
             }
             Own.STRIP -> Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -86,9 +100,9 @@ fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String =
                     val d = (now.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, i - today) }[Calendar.DAY_OF_MONTH]
                     val on = i == today
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        T(listOf("MO", "DI", "MI", "DO", "FR", "SA", "SO")[i], h * .115f, w = 600, color = if (on) Color.White else Mute, tight = .06f)
+                        T(listOf("MO", "DI", "MI", "DO", "FR", "SA", "SO")[i], h * .115f, w = 600, color = if (on) Color.White else Ice, tight = .06f, shadow = true)
                         Spacer(Modifier.height(h * .07f))
-                        Box(Modifier.size(min(h * .38f, w * .115f)).then(if (on) Modifier.border(1.2.dp, Ice, CircleShape) else Modifier), Alignment.Center) { T("$d", h * .165f, w = if (on) 600 else 500, color = if (on) Color.White else Soft) }
+                        Box(Modifier.size(min(h * .38f, w * .115f)).then(if (on) Modifier.border(1.2.dp, Ice, CircleShape) else Modifier), Alignment.Center) { T("$d", h * .165f, w = if (on) 600 else 500, color = if (on) Color.White else Ice, shadow = true) }
                     }
                 }
             }
@@ -97,7 +111,7 @@ fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String =
                 for (e in l) Row(Modifier.height(h * .38f), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(2.dp).fillMaxHeight().background(Color(0xB3FFFFFF), CircleShape))
                     Spacer(Modifier.width(12.dp))
-                    Column { T(e.title, h * .15f, w = 500, color = Ice); T(e.whenText, h * .12f, color = Mute) }
+                    Column { T(e.title, h * .15f, w = 500, color = Color.White, shadow = true); T(e.whenText, h * .12f, w = 500, color = Ice, shadow = true) }
                 }
             }
             Own.DOTS -> {

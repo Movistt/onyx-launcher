@@ -1,19 +1,13 @@
 package io.github.movistt.onyx
 
-import android.graphics.Bitmap
 import android.graphics.BitmapShader
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
-import kotlin.math.ceil
-import kotlin.math.max
-import kotlin.math.sqrt
 
 // Liquid Glass: Die Form wirkt wie eine gewölbte Linse. Am Rand wird der Hintergrund gebrochen und leicht in Farben
 // zerlegt, dazu kommen Lichtkanten von links oben. Läuft auf der Grafikkarte, ab Android 13.
@@ -62,18 +56,6 @@ half4 main(float2 p) {
 }
 """
 
-private const val SHAPE = LENS + """
-uniform shader field;
-uniform float fieldScale;
-uniform float deepest;
-half4 main(float2 p) {
-    float4 f = float4(field.eval(p * fieldScale));
-    float2 n = f.gb * 2.0 - 1.0;
-    float l = length(n);
-    return lens(p, f.r * deepest, l > 0.02 ? n / l : float2(0.0));
-}
-"""
-
 /** Eine Glasfläche, die mit [paint] gezeichnet wird. move sagt ihr vorher, wo sie gerade auf dem Bildschirm liegt. */
 @RequiresApi(33)
 class Lens private constructor(private val shader: RuntimeShader) {
@@ -82,7 +64,7 @@ class Lens private constructor(private val shader: RuntimeShader) {
 
     companion object {
         private fun rgba(c: Int) = floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, Color.alpha(c) / 255f)
-        private fun make(code: String, wall: Wall, w: Float, h: Float, bezel: Float, bend: Float, frost: Float, rim: Float, top: Int, low: Int) = RuntimeShader(code).apply {
+        private fun make(wall: Wall, w: Float, h: Float, bezel: Float, bend: Float, frost: Float, rim: Float, top: Int, low: Int) = RuntimeShader(ROUND).apply {
             setInputShader("sharp", BitmapShader(wall.sharp.asAndroidBitmap(), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
             setInputShader("soft", BitmapShader(wall.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
             setFloatUniform("softScale", wall.blur.width / wall.w.toFloat(), wall.blur.height / wall.h.toFloat())
@@ -100,40 +82,7 @@ class Lens private constructor(private val shader: RuntimeShader) {
         fun round(wall: Wall, w: Float, h: Float, radius: Float, dp: Float, top: Int, low: Int): Lens {
             val r = radius.coerceAtMost(minOf(w, h) / 2)
             val bezel = (16 * dp).coerceAtMost(r)
-            return Lens(make(ROUND, wall, w, h, bezel, bezel * 1.9f, .82f, 1.6f * dp, top, low).apply { setFloatUniform("radius", r) })
-        }
-
-        /** Beliebige Form, zum Beispiel Ziffern. Der Abstand zum Rand wird einmal ausgerechnet und als Bild übergeben. */
-        fun shape(wall: Wall, path: Path, w: Float, h: Float, dp: Float, top: Int, low: Int): Lens {
-            val k = .4f
-            val fw = ceil(w * k).toInt() + 2
-            val fh = ceil(h * k).toInt() + 2
-            val b = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888)
-            Canvas(b).apply { scale(k, k); drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG)) }
-            val px = IntArray(fw * fh).also { b.getPixels(it, 0, fw, 0, 0, fw, fh) }
-            var d = distance(fw, fh) { px[it] ushr 24 < 128 }
-            for (i in d.indices) d[i] = sqrt(d[i])
-            // leicht glätten, sonst sieht man in den Lichtkanten die Pixel der kleinen Vorlage
-            repeat(2) {
-                val o = d.copyOf()
-                for (y in 1 until fh - 1) for (x in 1 until fw - 1) { val i = y * fw + x; o[i] = (d[i] * 4 + (d[i - 1] + d[i + 1] + d[i - fw] + d[i + fw]) * 2 + d[i - fw - 1] + d[i - fw + 1] + d[i + fw - 1] + d[i + fw + 1]) / 16 }
-                d = o
-            }
-            val most = max(1f, d.max())
-            for (y in 0 until fh) for (x in 0 until fw) {
-                val i = y * fw + x
-                val gx = if (x in 1 until fw - 1) (d[i + 1] - d[i - 1]) / 2 else 0f
-                val gy = if (y in 1 until fh - 1) (d[i + fw] - d[i - fw]) / 2 else 0f
-                fun c(v: Float) = (v * 255 + .5f).toInt().coerceIn(0, 255)
-                px[i] = Color.rgb(c(d[i] / most), c(.5f - gx / 2), c(.5f - gy / 2))
-            }
-            b.setPixels(px, 0, fw, 0, 0, fw, fh)
-            val bezel = most / k
-            return Lens(make(SHAPE, wall, w, h, bezel, bezel * 1.7f, .4f, 1.7f * dp, top, low).apply {
-                setInputShader("field", BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
-                setFloatUniform("fieldScale", k)
-                setFloatUniform("deepest", bezel)
-            })
+            return Lens(make(wall, w, h, bezel, bezel * 1.9f, .82f, 1.6f * dp, top, low).apply { setFloatUniform("radius", r) })
         }
     }
 }

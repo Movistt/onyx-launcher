@@ -196,6 +196,9 @@ private fun AppRow(ui: Ui, a: AppInfo, checked: Boolean? = null, onLong: ((Rect)
 
 // ---------- Menüs
 
+/** Für Nebensachen im Menü: zurückhaltend, aber mit gut 3:1 noch erkennbar. */
+private val Faint = Color(0xFF6F737A)
+
 private class Act(val glyph: String, val text: String, val icon: ImageBitmap? = null, val pin: (() -> Unit)? = null, val run: () -> Unit)
 
 @Composable
@@ -217,8 +220,8 @@ private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>) {
                 Spacer(Modifier.width(12.dp))
             }
             T(i.text, 15.dp, Modifier.weight(1f), lines = 2, system = true)
-            if (i.pin != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = i.pin).semantics { contentDescription = "${i.text} als Widget hinzufügen" }, Alignment.Center) { Glyph("plus-circle", 22.dp, color = Soft) }
-            else { Spacer(Modifier.width(12.dp)); if (i.icon != null) Image(i.icon, null, Modifier.size(22.dp)) else Glyph(i.glyph, 22.dp) }
+            if (i.pin != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = i.pin).semantics { contentDescription = "${i.text} als Widget hinzufügen" }, Alignment.Center) { Glyph("plus-circle", 16.dp, color = Faint) }
+            else { Spacer(Modifier.width(12.dp)); val plus = i.glyph == "plus-circle"; if (i.icon != null) Image(i.icon, null, Modifier.size(22.dp)) else Box(Modifier.size(22.dp), Alignment.Center) { Glyph(i.glyph, if (plus) 16.dp else 22.dp, color = if (plus) Faint else Color.White) } }
         }
     }
 }
@@ -236,7 +239,7 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
             ui.act.shortcuts(app).map { s ->
                 val ic = runCatching { store.launcher.getShortcutIconDrawable(s, 480)?.let { shortcutLogo(it) } }.getOrNull()
                 val text = (s.shortLabel ?: s.longLabel ?: "Kurzbefehl").toString()
-                Act("arrow-right", text, ic?.asImageBitmap(), pin = { ui.over = null; ui.go(store.addShort(app, s.id, text, ic, ui.page)); ui.toast = "Als Widget hinzugefügt" }) { ui.leave { ui.act.openShortcut(s) } }
+                Act("arrow-right", text, talkGlyph(text)?.let { glyphLogo(it) } ?: ic?.asImageBitmap(), pin = { ui.over = null; ui.go(store.addShort(app, s.id, text, ic, ui.page)); ui.toast = "Als Widget hinzugefügt" }) { ui.leave { ui.act.openShortcut(s) } }
             }
         }
     }
@@ -501,7 +504,7 @@ private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
                         val d = LocalDensity.current
                         fun add() { ui.over = null; ui.go(store.addWidget(ui.page, Kind.OWN, t.w, t.h, t.name)); ui.toast = "Widget hinzugefügt" }
                         Column(Modifier.width(w), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), null, null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
+                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.bigClock(store.now.de("HH:mm"), null, null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
                                 OwnWidget(store, t, w, high, 24.dp)
                                 Box(Modifier.matchParentSize().clip(RoundedCornerShape(24.dp)).clickable { add() }.semantics { contentDescription = "${t.label} hinzufügen" })
                             }

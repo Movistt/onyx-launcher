@@ -152,3 +152,6 @@ fun <A> areas(apps: List<A>, of: (A) -> Area): List<Pair<Area, List<A>>> {
     val rest = apps.filter { of(it) !in big }
     return Area.entries.mapNotNull { a -> big[a]?.let { a to it } } + if (rest.isEmpty()) emptyList() else listOf(Area.MORE to rest)
 }
+
+/** Ist eine Wischbewegung eher senkrecht gemeint? Der Daumen wischt im Bogen, deshalb zählt auch deutlich schräg noch dazu. */
+fun steep(x: Float, y: Float) = kotlin.math.abs(y) > kotlin.math.abs(x) * .6f
