@@ -74,7 +74,13 @@ class Store(val ctx: Context) {
     var showNames by mutableStateOf(prefs.getBoolean("showNames", false)); private set
     var wallName by mutableStateOf(prefs.getString("wall", "Nebelberge")!!); private set
     var hint by mutableStateOf(prefs.getBoolean("hint", true)); private set
-    var wall by mutableStateOf<Wall?>(null); private set
+    /** Eigene Hintergründe einzelner Seiten. Ohne Eintrag gilt wallName. */
+    var pageWalls by mutableStateOf(readMap("pageWalls").mapKeys { it.key.toInt() }); private set
+    private var walls by mutableStateOf<WallSet?>(null)
+    val wall get() = wallAt(0)
+    fun wallAt(p: Int) = walls?.at(p)
+    fun wallNameAt(p: Int?) = p?.let { pageWalls[it] } ?: wallName
+    var depth by mutableStateOf(prefs.getBoolean("depth", true)); private set
     var iconTick by mutableIntStateOf(0); private set
 
     var now by mutableStateOf(Calendar.getInstance()); private set
@@ -101,6 +107,7 @@ class Store(val ctx: Context) {
 
     init {
         Glyphs.load(ctx)
+        Brands.load(ctx)
         goCalm()
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
@@ -143,7 +150,7 @@ class Store(val ctx: Context) {
     fun glyphOf(a: AppInfo): String? = glyphs[a.key]?.takeIf { it.isNotEmpty() && it[0] != '@' }
     private fun lookOf(a: AppInfo) = when (glyphs[a.key]) { "@line" -> Look.LINE; "@gray" -> Look.GRAY; else -> Look.AUTO }
     fun cachedIcon(a: AppInfo) = icons[a.key]
-    fun loadIcon(a: AppInfo): ImageBitmap = icons.getOrPut(a.key) { logo(a.info.getIcon(640), lookOf(a)).asImageBitmap() }
+    fun loadIcon(a: AppInfo): ImageBitmap = icons.getOrPut(a.key) { appLogo(a.info.getIcon(640), a.pkg, a.label, lookOf(a)).asImageBitmap() }
 
     /** Erster Start: Uhr, Kalender und ein Dock mit den Standard-Apps des Handys. */
     private fun seed() {
@@ -186,7 +193,15 @@ class Store(val ctx: Context) {
 
     fun update(l: List<Item>) {
         // Ordner mit nur einer App lösen sich auf, leere verschwinden
-        val clean = l.mapNotNull { if (it.kind != Kind.FOLDER) it else when (it.kids.size) { 0 -> null; 1 -> it.copy(kind = Kind.APP, key = it.kids[0], kids = emptyList(), name = "", glyph = ""); else -> it } }.compact()
+        val clean = l.mapNotNull { if (it.kind != Kind.FOLDER) it else when (it.kids.size) { 0 -> null; 1 -> it.copy(kind = Kind.APP, key = it.kids[0], kids = emptyList(), name = "", glyph = ""); else -> it } }.let { kept ->
+            // Fällt eine leere Seite weg, wandern die Hintergründe der folgenden Seiten mit
+            val used = kept.filter { it.page >= 0 }.map { it.page }.distinct().sorted()
+            if (pageWalls.isNotEmpty() && used.isNotEmpty() && used != used.indices.toList()) {
+                keepPageWalls(pageWalls.filterKeys { it in used }.mapKeys { used.indexOf(it.key) })
+                walls = walls?.let { WallSet(it.base, pageWalls, it.img) }
+            }
+            kept.compact()
+        }
         val lost = items.filter { o -> o.kind == Kind.EXT && clean.none { it.wid == o.wid } }
         items = clean
         lost.forEach { host.deleteAppWidgetId(it.wid) }
@@ -273,15 +288,36 @@ class Store(val ctx: Context) {
 
     private var size = 0 to 0
     private var wallJob: Job? = null
-    fun screen(w: Int, h: Int) { if (w > 0 && h > 0 && size != w to h) { size = w to h; loadWall() } }
-    fun changeWall(n: String) { wallName = n; prefs.edit().putString("wall", n).apply(); loadWall() }
+    fun screen(w: Int, h: Int) { if (w > 0 && h > 0 && size != w to h) { size = w to h; walls = null; loadWall() } }
+    fun changeDepth(v: Boolean) { depth = v; prefs.edit().putBoolean("depth", v).apply() }
+    /** page = null gilt für alle Seiten. */
+    fun changeWall(n: String, page: Int? = null) {
+        if (page == null) { wallName = n; prefs.edit().putString("wall", n).apply(); keepPageWalls(emptyMap()) }
+        else keepPageWalls(if (n == wallName) pageWalls - page else pageWalls + (page to n))
+        val used = (pageWalls.values + wallName).filter { it.startsWith("Foto") }.map { Walls.photoFile(ctx, it).name }
+        ctx.filesDir.listFiles { f -> f.name.startsWith("wall_") && f.name.endsWith(".jpg") && f.name !in used }?.forEach { it.delete() }
+        loadWall()
+    }
+    private fun keepPageWalls(m: Map<Int, String>) {
+        pageWalls = m
+        saveMap("pageWalls", m.mapKeys { it.key.toString() })
+    }
     private fun loadWall() {
         val (w, h) = size
-        val n = wallName
+        if (w == 0) return
+        val base = wallName
+        val own = pageWalls
+        val have = walls?.img.orEmpty()
         wallJob?.cancel()
-        wallJob = scope.launch { wall = withContext(Dispatchers.Default) { Walls.load(ctx, n, w, h) } }
+        wallJob = scope.launch {
+            val img = withContext(Dispatchers.Default) { (own.values + base).toSet().associateWith { have[it] ?: Walls.load(ctx, it, w, h) } }
+            walls = WallSet(base, own, img)
+        }
     }
-    fun photoWall(u: Uri) = scope.launch { if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, Walls.photoFile(ctx), true) }) changeWall("Foto") }
+    fun photoWall(u: Uri, page: Int?) = scope.launch {
+        val n = "Foto/wall_${System.currentTimeMillis()}.jpg"
+        if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, Walls.photoFile(ctx, n), true) }) changeWall(n, page)
+    }
     fun photoFor(id: Long, u: Uri) = scope.launch {
         val f = File(ctx.filesDir, "photo_${id}_${System.currentTimeMillis()}.jpg")
         if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, f, false) }) items.firstOrNull { it.id == id }?.let { o ->
@@ -364,8 +400,8 @@ class Store(val ctx: Context) {
     }
 
     /** Legt den aktuellen Hintergrund auf den Sperrbildschirm. */
-    fun lockWall(done: (Boolean) -> Unit) {
-        val b = wall?.sharp ?: return
+    fun lockWall(page: Int, done: (Boolean) -> Unit) {
+        val b = wallAt(page)?.sharp ?: return
         scope.launch { done(withContext(Dispatchers.IO) { runCatching { android.app.WallpaperManager.getInstance(ctx).setBitmap(b.asAndroidBitmap(), null, true, android.app.WallpaperManager.FLAG_LOCK) }.isSuccess }) }
     }
 

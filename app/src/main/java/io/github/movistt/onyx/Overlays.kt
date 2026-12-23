@@ -382,7 +382,7 @@ private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
                         val d = LocalDensity.current
                         fun add() { ui.over = null; ui.go(store.addWidget(ui.page, Kind.OWN, t.w, t.h, t.name)); ui.toast = "Widget hinzugefügt" }
                         Column(Modifier.width(w), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
+                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), null, null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
                                 OwnWidget(store, t, w, high, 24.dp)
                                 Box(Modifier.matchParentSize().clip(RoundedCornerShape(24.dp)).clickable { add() }.semantics { contentDescription = "${t.label} hinzufügen" })
                             }
@@ -417,7 +417,7 @@ private fun SymbolSheet(ui: Ui, o: Over.Symbols) = Sheet(ui, "Symbol wählen", t
     fun pick(g: String?) { if (o.item != null) store.replace(o.item.copy(glyph = g ?: "folder-open")) else store.setGlyph(o.key!!, g); ui.over = null }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
         Button(if (app != null) "Automatisch" else "Standard") { pick(null) }
-        if (app != null) { Button("Logo in Linien") { pick("@line") }; Button("Logo in Graustufen") { pick("@gray") } }
+        if (app != null) { Button("Logo in Linien") { pick("@line") }; Button("Original in Grau") { pick("@gray") } }
     }
     LazyVerticalGrid(GridCells.Adaptive(68.dp), Modifier.weight(1f), contentPadding = PaddingValues(12.dp)) {
         items(Glyphs.names) { g -> Box(Modifier.padding(5.dp).aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Color(0x1FFFFFFF)).clickable { pick(g) }.semantics { contentDescription = g.replace('-', ' ') }, Alignment.Center) { Glyph(g, 32.dp) } }
@@ -490,13 +490,17 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         UpdateCard(ui)
         Head("Hintergrund")
+        var page by remember { mutableStateOf<Int?>(null) }
+        if (store.pages > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 14.dp), Arrangement.spacedBy(8.dp)) {
+            for (p in listOf(null) + (0 until store.pages)) Button(if (p == null) "Alle Seiten" else "Seite ${p + 1}", page == p, Modifier.semantics { selected = page == p }) { page = p }
+        } else T("Ab zwei Seiten kann jede Seite einen eigenen Hintergrund haben.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 14.dp), color = Mute, lines = 2, system = true)
         Column(Modifier.padding(horizontal = 22.dp), Arrangement.spacedBy(16.dp)) {
             for (row in (Walls.names + "Foto").chunked(4)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
                 for (n in row) {
-                    val on = store.wallName == n
+                    val on = store.wallNameAt(page).substringBefore('/') == n && (page != null || store.pageWalls.isEmpty())
                     val pic by produceState<ImageBitmap?>(null, n) { if (n != "Foto") value = withContext(Dispatchers.Default) { Walls.draw(n, 180, 330).asImageBitmap() } }
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(.55f).clip(RoundedCornerShape(18.dp)).background(Color(0x14FFFFFF)).border(if (on) 1.5.dp else 1.dp, if (on) Ice else Hair, RoundedCornerShape(18.dp)).clickable { if (n == "Foto") ui.act.pickPhoto() else store.changeWall(n) }.semantics { contentDescription = if (n == "Foto") "Eigenes Foto wählen" else "Hintergrund $n"; selected = on }, Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(.55f).clip(RoundedCornerShape(18.dp)).background(Color(0x14FFFFFF)).border(if (on) 1.5.dp else 1.dp, if (on) Ice else Hair, RoundedCornerShape(18.dp)).clickable { if (n == "Foto") ui.act.pickPhoto(page = page) else store.changeWall(n, page) }.semantics { contentDescription = if (n == "Foto") "Eigenes Foto wählen" else "Hintergrund $n"; selected = on }, Alignment.Center) {
                             if (n == "Foto") Glyph("images", 24.dp, color = Soft) else pic?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         }
                         T(n, 11.5.dp, Modifier.padding(top = 8.dp), w = 500, color = if (on) Color.White else Mute)
@@ -505,7 +509,8 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
             }
         }
         Spacer(Modifier.height(10.dp))
-        Line("lock-simple", "Auf den Sperrbildschirm legen", "Ersetzt dort dein jetziges Bild") { store.lockWall { ok -> ui.toast = if (ok) "Liegt jetzt auf dem Sperrbildschirm" else "Das hat nicht geklappt" } }
+        Line("mountains", "Uhr hinter dem Motiv", "Berge oder Palmen stehen vor der Glas-Uhr, wenn es zum Bild passt", end = { Switch(store.depth) }) { store.changeDepth(!store.depth) }
+        Line("lock-simple", "Auf den Sperrbildschirm legen", "Ersetzt dort dein jetziges Bild") { store.lockWall(page ?: ui.page) { ok -> ui.toast = if (ok) "Liegt jetzt auf dem Sperrbildschirm" else "Das hat nicht geklappt" } }
         Row(Modifier.padding(start = 22.dp, end = 22.dp, top = 14.dp)) { T("Glas-Durchsichtigkeit", 16.dp, Modifier.weight(1f), system = true); T("${(store.clear * 100).roundToInt()} %", 16.dp, w = 500, system = true) }
         Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp).semantics {
             contentDescription = "Durchsichtigkeit"
@@ -521,7 +526,7 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
         Line("house-line", "Standard-Launcher", if (store.isDefault) "Onyx ist dein Standard" else "Onyx ist noch nicht der Standard") { ui.act.askDefault() }
         Line("music-notes", "Musik-Widget", if (store.musicOk) "Verbunden" else "Zugriff fehlt") { ui.over = Over.Access }
         Head("Über Onyx")
-        T("Symbole: Phosphor Icons (MIT). Schrift: Inter (SIL OFL). Wetter: Open-Meteo.com (CC BY 4.0). Markenlogos gehören ihren Inhabern.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 30.dp), color = Soft, lines = 6, system = true)
+        T("Symbole: Phosphor Icons (MIT). Logos: Simple Icons (CC0). Schrift: Inter (SIL OFL). Wetter: Open-Meteo.com (CC BY 4.0). Markenlogos gehören ihren Inhabern.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 30.dp), color = Soft, lines = 6, system = true)
     }
 }
 

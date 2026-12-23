@@ -12,8 +12,30 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
-/** Hintergrund, einmal scharf und einmal klein und unscharf für das Glas. */
-class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int)
+/** Hintergrund, einmal scharf und einmal klein und unscharf für das Glas. front deckt ab, was vor der Uhr steht. */
+class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mask: Bitmap?) {
+    val front: Bitmap? = mask?.extractAlpha()
+    private val cw = 90
+    private val ch = max(1, cw * h / w)
+    private val cover = mask?.let { f -> val s = Bitmap.createScaledBitmap(f, cw, ch, true); IntArray(cw * ch).also { s.getPixels(it, 0, cw, 0, 0, cw, ch) } }
+
+    /** Steht das Motiv sinnvoll vor einer Uhr in diesem Feld? */
+    fun covers(l: Float, t: Float, r: Float, b: Float): Boolean {
+        val c = cover ?: return false
+        var all = 0; var hit = 0; var up = 0; var upHit = 0
+        for (y in (t / h * ch).toInt().coerceAtLeast(0) until (b / h * ch).toInt().coerceAtMost(ch)) for (x in (l / w * cw).toInt().coerceAtLeast(0) until (r / w * cw).toInt().coerceAtMost(cw)) {
+            val on = c[y * cw + x] ushr 24 > 127
+            all++; if (on) hit++
+            if (y < (t + (b - t) * .45f) / h * ch) { up++; if (on) upHit++ }
+        }
+        return all > 0 && up > 0 && clockFits(hit / all.toFloat(), upHit / up.toFloat())
+    }
+}
+
+/** Alle geladenen Hintergründe: base gilt überall, own nur für einzelne Seiten. */
+class WallSet(val base: String, val own: Map<Int, String>, val img: Map<String, Wall>) {
+    fun at(p: Int): Wall? = img[own[p] ?: base] ?: img[base]
+}
 
 private class Scene(val top: Int, val hor: Int, val far: Int, val near: Int, val glow: Int, val seed: Long)
 
@@ -26,26 +48,53 @@ object Walls {
         "Wald" to Scene(0x22332e, 0x70836e, 0x587062, 0x09110e, 0xe6efc9, 23),
     )
 
-    fun photoFile(ctx: Context) = File(ctx.filesDir, "wall_photo.jpg")
+    /** „Foto“ ist das alte gemeinsame Bild, „Foto/datei.jpg“ ein eigenes. */
+    fun photoFile(ctx: Context, name: String) = File(ctx.filesDir, if (name == "Foto") "wall_photo.jpg" else name.substringAfter('/'))
+
+    private const val FW = 540
+    private fun save(b: Bitmap, f: File, type: Bitmap.CompressFormat) { f.outputStream().use { b.compress(type, 95, it) } }
 
     fun load(ctx: Context, name: String, w: Int, h: Int): Wall {
-        val bmp = if (name == "Foto") BitmapFactory.decodeFile(photoFile(ctx).path)?.let { fit(it, w, h) } ?: draw("Nebelberge", w, h)
-        else {
-            val f = File(ctx.cacheDir, "wall3_${name}_${w}x$h.jpg")
-            (if (f.exists()) BitmapFactory.decodeFile(f.path) else null) ?: draw(name, w, h).also { b -> f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) } }
+        val photo = if (name.startsWith("Foto")) photoFile(ctx, name) else null
+        val shot = photo?.let { BitmapFactory.decodeFile(it.path) }?.let { fit(it, w, h) }
+        val key = if (shot != null) "${photo!!.name}_${photo.lastModified()}" else if (photo != null) names[0] else name
+        val pic = File(ctx.cacheDir, "wall5_${key}_${w}x$h.jpg")
+        val mask = File(ctx.cacheDir, "front5_${key}_${w}x$h.png")
+        val fh = max(1, FW * h / w)
+        var front = if (mask.exists()) BitmapFactory.decodeFile(mask.path) else null
+        val bmp = shot ?: (if (front != null && pic.exists()) BitmapFactory.decodeFile(pic.path) else null) ?: run {
+            front = Bitmap.createBitmap(FW, fh, Bitmap.Config.ARGB_8888)
+            draw(key, w, h, Canvas(front!!).apply { scale(FW / w.toFloat(), fh / h.toFloat()) }).also { save(it, pic, Bitmap.CompressFormat.JPEG); save(front!!, mask, Bitmap.CompressFormat.PNG) }
         }
-        return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h)
+        if (front == null) front = split(bmp, fh).also { save(it, mask, Bitmap.CompressFormat.PNG) }
+        val f = front!!.takeIf { it.width == FW && key != "Tiefschwarz" && key != "Silber" }
+        return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h, f)
     }
 
-    fun draw(name: String, w: Int, h: Int): Bitmap {
+    /** Das Motiv eines Fotos als Maske mit weicher Kante. Ohne klare Trennung ein Bild mit nur einem Punkt. */
+    private fun split(b: Bitmap, h: Int): Bitmap {
+        val s = Bitmap.createScaledBitmap(b, FW, h, true)
+        val px = IntArray(FW * h).also { s.getPixels(it, 0, FW, 0, 0, FW, h) }
+        val fg = foreground(px, FW, h) ?: return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) for (x in 0 until FW) {
+            var c = 0; var n = 0
+            for (yy in max(0, y - 1)..min(h - 1, y + 1)) for (xx in max(0, x - 1)..min(FW - 1, x + 1)) { n++; if (fg[yy * FW + xx]) c++ }
+            px[y * FW + x] = (c * 255 / n) shl 24
+        }
+        return Bitmap.createBitmap(px, FW, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** front bekommt dieselben Berge als Maske, ohne die hinterste Kette. */
+    fun draw(name: String, w: Int, h: Int, front: Canvas? = null): Bitmap {
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val g = Canvas(b)
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
         val W = w.toFloat()
         val H = h.toFloat()
+        val solid = Paint(Paint.ANTI_ALIAS_FLAG)
         fun fill(s: Shader) { p.shader = s; g.drawRect(0f, 0f, W, H, p); p.shader = null }
         if (name == "Tiefschwarz") { g.drawColor(Color.BLACK); return b }
-        if (name == "Nebelberge") { mist(g, p, W, H); return b }
+        if (name == "Nebelberge") { mist(g, p, W, H, front); return b }
         val s = scenes[name]
         if (s == null) {
             fill(LinearGradient(0f, 0f, W * .35f, H, intArrayOf(0xff94979d.toInt(), 0xff7d818b.toInt(), 0xff565b68.toInt(), 0xff1d2027.toInt()), floatArrayOf(0f, .35f, .7f, 1f), Shader.TileMode.CLAMP))
@@ -84,43 +133,59 @@ object Walls {
             val k = t.pow(.8f)
             p.shader = LinearGradient(0f, base - amp, 0f, base + H * .2f, mix(s.far, s.near, k), mix(s.far, s.near, max(0f, k - .2f)), Shader.TileMode.CLAMP)
             g.drawPath(path, p)
+            if (l > 0) front?.drawPath(path, solid)
         }
         return b
     }
 
-    /**
-     * Ruhige Bergketten im Nebel: oben Schiefergrau, unten Mattschwarz. Jede Kette ist am Grat dunkel und
-     * löst sich nach unten im Dunst auf, die nächste steht wieder klar davor.
-     */
-    private fun mist(g: Canvas, p: Paint, W: Float, H: Float) {
-        fun mix(a: Int, c: Int, t: Float) = Color.rgb((Color.red(a) + (Color.red(c) - Color.red(a)) * t).toInt(), (Color.green(a) + (Color.green(c) - Color.green(a)) * t).toInt(), (Color.blue(a) + (Color.blue(c) - Color.blue(a)) * t).toInt())
-        p.shader = LinearGradient(0f, 0f, 0f, H, intArrayOf(0xff20242a.toInt(), 0xff2a2f36.toInt(), 0xff16181d.toInt(), 0xff0d0d0f.toInt()), floatArrayOf(0f, .42f, .72f, 1f), Shader.TileMode.CLAMP)
+    /** Bergkette: Höhe am Fuß, Rauheit des Grats, Gipfel als Mitte, halbe Breite und Höhe, Farben an Grat und Fuß. */
+    private class Ridge(val base: Float, val amp: Float, val peaks: List<FloatArray>, val crest: Int, val haze: Int)
+
+    /** Ruhige Bergketten im Nebel. Der Gipfel der zweiten Kette ragt in die Uhr und steht vor ihren Ziffern. */
+    private fun mist(g: Canvas, p: Paint, W: Float, H: Float, front: Canvas?) {
+        p.shader = LinearGradient(0f, 0f, 0f, H, intArrayOf(0xff20242a.toInt(), 0xff2f353d.toInt(), 0xff16181d.toInt(), 0xff0d0d0f.toInt()), floatArrayOf(0f, .42f, .72f, 1f), Shader.TileMode.CLAMP)
         g.drawRect(0f, 0f, W, H, p)
-        val rnd = java.util.Random(77)
-        val ridges = 6
-        for (l in 0 until ridges) {
-            val t = l / (ridges - 1f)
-            val base = H * (.47f + .4f * t)
-            val amp = H * (.075f + .035f * t)
+        var seed = 4242L
+        fun next(): Float { seed = seed * 16807 % 2147483647; return seed / 2147483647f }
+        repeat(6) { next() }
+        val solid = Paint(Paint.ANTI_ALIAS_FLAG)
+        val ridges = listOf(
+            Ridge(0.415f, 0.05f, listOf(), 0xff2b3139.toInt(), 0xff343b44.toInt()),
+            Ridge(0.5f, 0.11f, listOf(floatArrayOf(0.64f, 0.46f, 0.235f), floatArrayOf(0.24f, 0.32f, 0.1f)), 0xff1c2025.toInt(), 0xff323841.toInt()),
+            Ridge(0.6f, 0.08f, listOf(floatArrayOf(0.12f, 0.35f, 0.06f)), 0xff16191e.toInt(), 0xff242930.toInt()),
+            Ridge(0.7f, 0.085f, listOf(), 0xff111317.toInt(), 0xff1b1e23.toInt()),
+            Ridge(0.8f, 0.09f, listOf(), 0xff0c0d10.toInt(), 0xff131519.toInt()),
+            Ridge(0.9f, 0.1f, listOf(), 0xff08080a.toInt(), 0xff0d0e10.toInt()),
+        )
+        for ((l, m) in ridges.withIndex()) {
             // Mittelpunkt-Verschiebung ergibt natürliche, unregelmäßige Grate
             val n = 1024
             val y = FloatArray(n + 1)
-            y[0] = rnd.nextFloat() - .5f
-            y[n] = rnd.nextFloat() - .5f
+            y[0] = next() - .5f
+            y[n] = next() - .5f
             var step = n
             var rough = 1f
             while (step > 1) {
                 var i = step / 2
-                while (i < n) { y[i] = (y[i - step / 2] + y[i + step / 2]) / 2 + (rnd.nextFloat() - .5f) * rough; i += step }
+                while (i < n) { y[i] = (y[i - step / 2] + y[i + step / 2]) / 2 + (next() - .5f) * rough; i += step }
                 step /= 2
-                rough *= .5f
+                rough *= .52f
             }
-            val path = Path().apply { moveTo(0f, H); for (i in 0..n) lineTo(W * i / n, base - y[i] * amp); lineTo(W, H); close() }
-            val crest = mix(0xff1f2429.toInt(), 0xff08080a.toInt(), t.pow(.75f))
-            val haze = mix(0xff363c45.toInt(), 0xff0f1013.toInt(), t.pow(.8f))
-            p.shader = LinearGradient(0f, base - amp * .5f, 0f, base + H * .13f, crest, haze, Shader.TileMode.CLAMP)
+            var high = 0f
+            val path = Path().apply { moveTo(0f, H) }
+            for (i in 0..n) {
+                val u = m.peaks.maxOfOrNull { (x, w, h) -> h * max(0f, 1 - abs(i / n.toFloat() - x) / w).pow(1.12f) } ?: 0f
+                val v = u + y[i] * m.amp * (1 - u * .6f)
+                high = max(high, v)
+                path.lineTo(W * i / n, (m.base - v) * H)
+            }
+            path.lineTo(W, H)
+            path.close()
+            p.shader = LinearGradient(0f, (m.base - high) * H, 0f, (m.base + .10f) * H, m.crest, m.haze, Shader.TileMode.CLAMP)
             g.drawPath(path, p)
+            if (l > 0) front?.drawPath(path, solid)
         }
+        val rnd = java.util.Random(77)
         // feines Korn gegen Farbstufen in den dunklen Verläufen
         val grain = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
         grain.setPixels(IntArray(128 * 128) { if (rnd.nextBoolean()) Color.argb(rnd.nextInt(6), 255, 255, 255) else Color.argb(rnd.nextInt(8), 0, 0, 0) }, 0, 128, 0, 0, 128, 128)

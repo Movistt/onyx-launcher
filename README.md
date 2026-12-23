@@ -29,4 +29,4 @@ Keine Werbung, kein Konto, keine Statistik. Ins Internet geht Onyx nur in zwei F
 
 ## Fremde Bestandteile
 
-Symbole von [Phosphor Icons](https://phosphoricons.com) (MIT), Schrift [Inter](https://rsms.me/inter) (SIL OFL 1.1), Wetterdaten von Open-Meteo.com (CC BY 4.0). Lizenztexte liegen in `licenses/`. App-Logos und Marken gehören ihren Inhabern.
+Symbole von [Phosphor Icons](https://phosphoricons.com) (MIT), Logoformen von [Simple Icons](https://simpleicons.org) (CC0), Schrift [Inter](https://rsms.me/inter) (SIL OFL 1.1), Wetterdaten von Open-Meteo.com (CC BY 4.0). Lizenztexte liegen in `licenses/`. App-Logos und Marken gehören ihren Inhabern.

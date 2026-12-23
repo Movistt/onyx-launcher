@@ -6,6 +6,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.vector.PathParser
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -106,6 +107,19 @@ private val BY_LABEL = mapOf(
     "rekorder" to "microphone", "recorder" to "microphone", "taschenlampe" to "flashlight", "radio" to "radio",
 )
 
+/** Diese Symbole stehen für Apps des Handys selbst. Alle anderen Apps zeigen ihr eigenes Logo. */
+private val SYSTEM = setOf("phone", "chat-teardrop-dots", "camera", "images", "calendar-dots", "gear-six", "clock", "calculator", "user-circle", "folder-simple", "cloud-sun", "microphone", "note-pencil", "headphones", "flashlight", "radio")
+
+/** Eigene, gefüllte Logos in der Originalform. Formen aus Simple Icons (CC0), Zeile: Name, Pakete, Pfad. */
+object Brands {
+    private lateinit var raw: Map<String, String>
+    fun load(ctx: Context) {
+        raw = ctx.assets.open("brands.txt").bufferedReader().useLines { l -> l.flatMap { val (_, p, d) = it.split('\t'); p.split(' ').map { k -> k to d } }.toMap() }
+    }
+    fun path(pkg: String, label: String): Path? = raw[pkg]?.let { PathParser().parsePathString(it).toPath() }
+        ?: glyphFor(pkg, label)?.takeIf { it in SYSTEM }?.let { Glyphs.path("$it-fill") }
+}
+
 fun glyphFor(pkg: String, label: String): String? = BY_PACKAGE[pkg] ?: BY_LABEL[norm(label)]
 
 /** Superellipse wie bei iOS-Icons. */
@@ -146,17 +160,52 @@ private fun distance(n: Int, on: (Int) -> Boolean): FloatArray {
     return f
 }
 
-/** Wie das Logo einer App gezeichnet wird. AUTO nimmt Linien, wenn sie sauber werden, sonst Graustufen. */
+/** Wie das Logo einer App gezeichnet wird. AUTO: eigene Originalform, sonst das freigestellte Logo aus der App. */
 enum class Look { AUTO, LINE, GRAY }
 
-/**
- * Das echte Logo einer App als weiße Linienzeichnung. Quelle ist die einfarbige Version, die viele Apps
- * mitliefern, sonst ein einfarbiges Vordergrundbild. Alle Logos bekommen dieselbe Strichstärke und optische Größe.
- * Schwierige Logos (mehrfarbig, sehr detailliert, Linien laufen zusammen) zeigen das Original-Icon in Graustufen.
- */
-fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
-    if (look == Look.GRAY) return small(monoIcon(d))
-    val auto = look == Look.AUTO
+private const val PIC = 288
+
+/** Zeichnet ein Logo mittig und in einheitlicher optischer Größe. */
+private fun placed(w: Float, h: Float, draw: Canvas.(Float) -> Unit): Bitmap = Bitmap.createBitmap(PIC, PIC, Bitmap.Config.ARGB_8888).also {
+    val k = min(PIC * .5f / kotlin.math.sqrt(w * h), PIC * .62f / max(w, h))
+    Canvas(it).apply { translate((PIC - w * k) / 2, (PIC - h * k) / 2); scale(k, k); draw(k) }
+}
+
+/** Das Logo einer App ohne Hintergrund. */
+fun appLogo(d: Drawable, pkg: String, label: String, look: Look): Bitmap {
+    if (look == Look.LINE) return lines(d)
+    if (look == Look.AUTO) Brands.path(pkg, label)?.asAndroidPath()?.let { p ->
+        val b = RectF().also { p.computeBounds(it, true) }
+        if (!b.isEmpty) return placed(b.width(), b.height()) { translate(-b.left, -b.top); drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
+    }
+    return free(d, look == Look.AUTO)
+}
+
+/** Stellt das Logo frei: bevorzugt die einfarbige Version der App, sonst das Icon ohne seinen Hintergrund. */
+private fun free(d: Drawable, single: Boolean): Bitmap {
+    val n = 384
+    val icon = d as? AdaptiveIconDrawable
+    val mono = if (single && Build.VERSION.SDK_INT >= 33) icon?.monochrome else null
+    for (src in listOfNotNull(mono, icon?.foreground ?: d, d).distinct()) {
+        val b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+        val e = if (icon != null && src !== d) n / 4 else 0
+        src.setBounds(-e, -e, n + e, n + e)
+        src.draw(Canvas(b))
+        val px = IntArray(n * n).also { b.getPixels(it, 0, n, 0, 0, n, n) }
+        if (src === mono) for (i in px.indices) px[i] = px[i] or 0xFFFFFF
+        else if (!cutout(px, n)) continue
+        var x0 = n; var y0 = n; var x1 = -1; var y1 = -1; var count = 0
+        for (i in px.indices) if (px[i] ushr 24 > 60) { count++; x0 = min(x0, i % n); x1 = max(x1, i % n); y0 = min(y0, i / n); y1 = max(y1, i / n) }
+        // fast leer oder eine volle Fläche: das ist kein Logo
+        if (count < n * n * .008f || src === mono && count > n * n * .8f) continue
+        b.setPixels(px, 0, n, 0, 0, n, n)
+        return placed(x1 - x0 + 1f, y1 - y0 + 1f) { drawBitmap(b, -x0.toFloat(), -y0.toFloat(), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)) }
+    }
+    return small(monoIcon(d))
+}
+
+/** Das Logo als Linienzeichnung mit gleichmäßiger Strichstärke, wählbar unter „Symbol ändern“. */
+private fun lines(d: Drawable): Bitmap {
     val n = 448
     fun lum(c: Int) = (.21f * Color.red(c) + .72f * Color.green(c) + .07f * Color.blue(c)) / 255
     fun render(x: Drawable, l: Float, t: Float, size: Float): IntArray {
@@ -172,7 +221,7 @@ fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
 
     // Welche Punkte gehören zum Logo?
     val solid = first.filter { Color.alpha(it) > 128 }
-    if (solid.isEmpty()) return small(monoIcon(d))
+    if (solid.isEmpty()) return free(d, false)
     val full = solid.size > n * n * .72f
     val ground = if (full) lum(first[n * n / 2 + n / 10]) else 0f
     val ls = solid.map { lum(it) }.sorted()
@@ -180,7 +229,6 @@ fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
     val hi = ls[ls.size * 19 / 20]
     val mean = ls.sum() / ls.size
     val mid = (lo + hi) / 2
-    if (auto && mono == null && (full || hi - lo >= .3f)) return small(monoIcon(d))
     val on: (Int) -> Boolean = when {
         full -> { c -> Color.alpha(c) > 128 && abs(lum(c) - ground) > .22f }
         hi - lo < .3f -> { c -> Color.alpha(c) > 128 }
@@ -190,7 +238,7 @@ fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
     }
     var x0 = n; var y0 = n; var x1 = -1; var y1 = -1; var count = 0
     for (y in 0 until n) for (x in 0 until n) if (on(first[y * n + x])) { count++; x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) }
-    if (count < n * n * .012f || (full && count > n * n * .7f)) return small(monoIcon(d))
+    if (count < n * n * .012f || (full && count > n * n * .7f)) return free(d, false)
 
     // gleiche optische Größe: ähnliche Fläche, aber nie breiter oder höher als 54 % der Kachel
     val w = (x1 - x0 + 1).toFloat()
@@ -208,12 +256,10 @@ fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
     val wide = BooleanArray(n * n)
     val seen = BooleanArray(n * n)
     val queue = IntArray(n * n)
-    var parts = 0
     for (s in 0 until n * n) if (depth[s] > 0f && !seen[s]) {
         var head = 0
         var tail = 1
         var most = 0f
-        parts++
         queue[0] = s; seen[s] = true
         while (head < tail) {
             val i = queue[head++]
@@ -233,21 +279,11 @@ fun logo(d: Drawable, look: Look = Look.AUTO): Bitmap {
         }
     }
     var ink = 0
-    val line = BooleanArray(n * n)
     for (i in px.indices) {
         val on1 = if (wide[i]) depth[i] <= t || room[i] > (t * .4f) * (t * .4f) else middle[i] <= t * t / 4
-        px[i] = if (on1 && (depth[i] > 0f || !wide[i] && middle[i] <= t * t / 4)) { ink++; line[i] = true; Color.WHITE } else 0
+        px[i] = if (on1 && (depth[i] > 0f || !wide[i] && middle[i] <= t * t / 4)) { ink++; Color.WHITE } else 0
     }
-    if (auto) {
-        // Grenzwerte an rund 50 bekannten Logos abgeglichen
-        val gap = distance(n) { !line[it] }
-        val near = distance(n) { line[it] }
-        val fat = gap.count { it > (t * .72f) * (t * .72f) }
-        var shape = 0
-        var lost = 0
-        for (i in px.indices) if (depth[i] > 0f) { shape++; if (!wide[i] && near[i] > t * t) lost++ }
-        if (ink == 0 || parts > 6 || fat > ink * .025f || ink > n * n * .098f || lost > shape * .03f) return small(monoIcon(d))
-    }
+    if (ink == 0) return free(d, false)
     val big = Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
     return Bitmap.createScaledBitmap(big, n / 2, n / 2, true)
 }

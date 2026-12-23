@@ -36,10 +36,11 @@ class MainActivity : ComponentActivity() {
     var isVisible = false; private set
 
     private var photoFor = -1L
+    private var photoPage = -1
     private var pending = 0
     private var pendingPage = 0
 
-    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { if (photoFor < 0) store.photoWall(u) else store.photoFor(photoFor, u) } }
+    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { if (photoFor < 0) store.photoWall(u, photoPage.takeIf { it >= 0 }) else store.photoFor(photoFor, u) } }
     private val bind = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == Activity.RESULT_OK) configure() else dropPending() }
     private val simple = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
@@ -58,7 +59,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         window.isNavigationBarContrastEnforced = false
-        b?.let { photoFor = it.getLong("photoFor", -1); pending = it.getInt("pending"); pendingPage = it.getInt("page") }
+        b?.let { photoFor = it.getLong("photoFor", -1); photoPage = it.getInt("photoPage", -1); pending = it.getInt("pending"); pendingPage = it.getInt("page") }
         registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) })
         setContent {
             val scope = rememberCoroutineScope()
@@ -66,7 +67,7 @@ class MainActivity : ComponentActivity() {
             HomeScreen(remember { Ui(store, this, scope, view).also { ui = it; if (b == null) settings(intent) } })
         }
     }
-    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putLong("photoFor", photoFor); o.putInt("pending", pending); o.putInt("page", pendingPage) }
+    override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putLong("photoFor", photoFor); o.putInt("photoPage", photoPage); o.putInt("pending", pending); o.putInt("page", pendingPage) }
     override fun onStart() { super.onStart(); isVisible = true; store.start(); ui?.clearFog() }
     override fun onResume() { super.onResume(); rain() }
     override fun onStop() { super.onStop(); isVisible = false; store.stop() }
@@ -103,7 +104,7 @@ class MainActivity : ComponentActivity() {
         val r = getSystemService(RoleManager::class.java)
         if (r.isRoleAvailable(RoleManager.ROLE_HOME) && !r.isRoleHeld(RoleManager.ROLE_HOME)) simple.launch(r.createRequestRoleIntent(RoleManager.ROLE_HOME)) else open(Intent(Settings.ACTION_HOME_SETTINGS))
     }
-    fun pickPhoto(id: Long = -1) { photoFor = id; photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    fun pickPhoto(id: Long = -1, page: Int? = null) { photoFor = id; photoPage = page ?: -1; photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     @SuppressLint("WrongConstant")
     fun notifications() { runCatching { Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(getSystemService("statusbar")) } }

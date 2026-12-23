@@ -144,7 +144,15 @@ fun HomeScreen(ui: Ui) {
                 .graphicsLayer { val b = max(blur * 20f, ui.fog.value * 14f) * geo.dp; renderEffect = if (b > 1f) BlurEffect(b, b, TileMode.Clamp) else null }
                 .homeGestures(ui, geo)
         ) {
-            Canvas(Modifier.fillMaxSize()) { store.wall?.let { drawImage(it.sharp, dstSize = IntSize(size.width.toInt(), size.height.toInt())) } }
+            Canvas(Modifier.fillMaxSize()) {
+                // Haben zwei Seiten verschiedene Hintergründe, blendet Wischen weich über
+                val full = IntSize(size.width.toInt(), size.height.toInt())
+                val at = pos().coerceAtLeast(0f)
+                val a = store.wallAt(at.toInt())
+                val b = store.wallAt(at.toInt() + 1)
+                a?.let { drawImage(it.sharp, dstSize = full) }
+                if (b != null && b !== a && at % 1 > .001f) drawImage(b.sharp, dstSize = full, alpha = at % 1)
+            }
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - ui.fog.value }) {
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = ui.drag == null && ui.over == null) { p ->
                     Box(Modifier.fillMaxSize()) {
@@ -157,7 +165,7 @@ fun HomeScreen(ui: Ui) {
                                     val (y, rot) = rain(i.r + i.h - 1, i.c)
                                     translationX = wave(); translationY = y; rotationZ = rot
                                     alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
-                                }) { Offset(r.left + (p - pos()) * W + wave(), r.top) }
+                                }) { Offset(r.left + (p - pos()) * W + wave(), r.top + if (i.key == Own.TALL.name) rain(i.r + i.h - 1, i.c).first else 0f) }
                             }
                         }
                     }
@@ -228,7 +236,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val type = Own.valueOf(i.key)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wall, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wall, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
     } else {
         val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
         Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
@@ -245,7 +253,7 @@ private fun Pill(ui: Ui, geo: Geo, pages: Int) {
     val w = 100.dp
     val x = geo.W / 2 - with(d) { w.toPx() } / 2
     Row(Modifier.offset { IntOffset(x.roundToInt(), geo.pillY.roundToInt()) }.size(w, 34.dp)
-        .glass(roundPath(999f), Color(0x8C222328), Color(0x8C18181C), ui.store.wall) { Offset(x, geo.pillY) }
+        .glass(roundPath(999f), Color(0x8C222328), Color(0x8C18181C), ui.store.wallAt(ui.page)) { Offset(x, geo.pillY) }
         .clip(CircleShape).clickable { ui.over = Over.Search }.semantics { contentDescription = "Apps suchen" }, Arrangement.Center, Alignment.CenterVertically) {
         if (moving) repeat(pages) { Box(Modifier.padding(horizontal = 4.dp).size(7.dp).background(if (it == ui.pager.currentPage) Color.White else Color(0x66FFFFFF), CircleShape)) }
         else { Glyph("magnifying-glass", 16.dp); Spacer(Modifier.width(6.dp)); T("Suchen", 13.5.dp, w = 500) }

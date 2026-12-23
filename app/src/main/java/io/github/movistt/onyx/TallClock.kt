@@ -6,6 +6,8 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -68,7 +70,8 @@ private fun digit(p: Path, ch: Char, l: Float, t: Float, r: Float, b: Float) {
 }
 
 /** Liquid Glass: weicher Hintergrund, 55 bis 38 % Weiß, feine Lichtkante oben und ein weicher Schatten außen. */
-fun Modifier.liquidClock(time: String, wall: Wall?, at: (() -> Offset)?): Modifier = drawWithCache {
+/** rest ist der Platz der Uhr auf dem Bildschirm. Passt das Motiv dort, steht es vor den Ziffern. */
+fun Modifier.liquidClock(time: String, wall: Wall?, rest: Offset?, at: (() -> Offset)?): Modifier = drawWithCache {
     val shape = tallClock(time, size.width, size.height)
     val w = size.width
     val h = size.height
@@ -77,6 +80,8 @@ fun Modifier.liquidClock(time: String, wall: Wall?, at: (() -> Offset)?): Modifi
     val back = if (wall != null && at != null) Paint(aa or Paint.FILTER_BITMAP_FLAG) else null
     val shader = if (back != null) BitmapShader(wall!!.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) else null
     val m = Matrix()
+    val front = wall?.front?.takeIf { rest != null && at != null && wall.covers(rest.x, rest.y + y0, rest.x + w, rest.y + h) }
+    val cut = Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt(); xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
     fun fade(top: Int, mid: Int, low: Int) = LinearGradient(0f, y0, w * .12f, h, intArrayOf(top, mid, low), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
     val shade = Paint(aa).apply { color = 0x52000000; maskFilter = BlurMaskFilter(11 * density, BlurMaskFilter.Blur.OUTER) }
     val veil = Paint(aa).apply { this.shader = fade(0x8CFFFFFF.toInt(), 0x6BFFFFFF, 0x61FFFFFF) }
@@ -86,6 +91,8 @@ fun Modifier.liquidClock(time: String, wall: Wall?, at: (() -> Offset)?): Modifi
     onDrawBehind {
         drawIntoCanvas { cv ->
             val c = cv.nativeCanvas
+            val out = 40 * density
+            if (front != null) c.saveLayer(-out, -out, w + out, h + out, null)
             c.save()
             c.translate(0f, 3 * density)
             c.drawPath(shape, shade)
@@ -104,6 +111,13 @@ fun Modifier.liquidClock(time: String, wall: Wall?, at: (() -> Offset)?): Modifi
             c.drawPath(shape, sheen)
             c.drawPath(shape, rim)
             c.restore()
+            if (front != null) {
+                val o = at!!()
+                m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())
+                m.postTranslate(-o.x, -o.y)
+                c.drawBitmap(front, m, cut)
+                c.restore()
+            }
         }
     }
 }

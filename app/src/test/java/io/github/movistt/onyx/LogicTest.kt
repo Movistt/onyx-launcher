@@ -1,5 +1,6 @@
 package io.github.movistt.onyx
 
+import androidx.compose.ui.graphics.vector.PathNode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,5 +40,59 @@ class LogicTest {
         val full = (0 until 24).map { Item(it.toLong(), Kind.APP, 0, it / 4, it % 4) }
         assertEquals(Triple(1, 0, 0), full.free(0, 1, 1))
         assertEquals(listOf(0, 1, -1), listOf(Item(1, Kind.APP, 0, 0, 0), Item(2, Kind.APP, 3, 0, 0), Item(3, Kind.APP, -1, 0, 0)).compact().map { it.page })
+    }
+    @Test fun himmelUndMotiv() {
+        // blauer Verlauf, darunter ein dunkler Berg mit Gipfel in der Mitte
+        val w = 120; val h = 240
+        val berg = { x: Int, y: Int -> y > 100 + kotlin.math.abs(x - 60) }
+        val px = IntArray(w * h) { val x = it % w; val y = it / w; if (berg(x, y)) 0xFF302820.toInt() else 0xFF000000.toInt() or (60 + y / 4 shl 16) or (110 + y / 4 shl 8) or 200 }
+        val fg = foreground(px, w, h)!!
+        assertTrue((0 until w * h).count { fg[it] != berg(it % w, it / w) } < w * h / 50)
+        assertNull(foreground(IntArray(w * h) { 0xFF808080.toInt() }, w, h))
+        assertTrue(clockFits(.2f, 0f)); assertFalse(clockFits(.2f, .3f)); assertFalse(clockFits(0f, 0f))
+    }
+    @Test fun logoFreistellen() {
+        // weißer Ring auf Orange: außen und im Loch verschwindet die Farbe
+        val n = 100
+        fun d(i: Int) = kotlin.math.hypot(i % n - 50.0, i / n - 50.0)
+        val px = IntArray(n * n) { if (d(it) in 15.0..30.0) 0xFFFFFFFF.toInt() else 0xFFFF9900.toInt() }
+        assertTrue(cutout(px, n))
+        assertEquals(0, px[50 * n + 50] ushr 24)
+        assertEquals(0, px[5] ushr 24)
+        assertTrue(px[50 * n + 72] ushr 24 > 250 && px[50 * n + 72] and 255 > 220)
+    }
+    @Test fun logoPfade() {
+        // Alle mitgelieferten Formen müssen lesbar sein und in ihrem Feld bleiben (24 bzw. 256 Einheiten)
+        for ((file, col, box) in listOf(Triple("brands.txt", 2, 24f), Triple("glyphs.txt", 1, 256f))) java.io.File("src/main/assets/$file").forEachLine { l ->
+            val parts = l.split('\t')
+            assertEquals(l.take(30), col + 1, parts.size)
+            var x = 0f; var y = 0f; var sx = 0f; var sy = 0f
+            val nodes = androidx.compose.ui.graphics.vector.PathParser().parsePathString(parts[col]).toNodes()
+            assertTrue(parts[0], nodes.size > 2)
+            for (n in nodes) {
+                when (n) {
+                    is PathNode.MoveTo -> { x = n.x; y = n.y; sx = x; sy = y }
+                    is PathNode.RelativeMoveTo -> { x += n.dx; y += n.dy; sx = x; sy = y }
+                    is PathNode.LineTo -> { x = n.x; y = n.y }
+                    is PathNode.RelativeLineTo -> { x += n.dx; y += n.dy }
+                    is PathNode.HorizontalTo -> x = n.x
+                    is PathNode.RelativeHorizontalTo -> x += n.dx
+                    is PathNode.VerticalTo -> y = n.y
+                    is PathNode.RelativeVerticalTo -> y += n.dy
+                    is PathNode.CurveTo -> { x = n.x3; y = n.y3 }
+                    is PathNode.RelativeCurveTo -> { x += n.dx3; y += n.dy3 }
+                    is PathNode.ReflectiveCurveTo -> { x = n.x2; y = n.y2 }
+                    is PathNode.RelativeReflectiveCurveTo -> { x += n.dx2; y += n.dy2 }
+                    is PathNode.QuadTo -> { x = n.x2; y = n.y2 }
+                    is PathNode.RelativeQuadTo -> { x += n.dx2; y += n.dy2 }
+                    is PathNode.ReflectiveQuadTo -> { x = n.x; y = n.y }
+                    is PathNode.RelativeReflectiveQuadTo -> { x += n.dx; y += n.dy }
+                    is PathNode.ArcTo -> { x = n.arcStartX; y = n.arcStartY }
+                    is PathNode.RelativeArcTo -> { x += n.arcStartDx; y += n.arcStartDy }
+                    PathNode.Close -> { x = sx; y = sy }
+                }
+                assertTrue("${parts[0]} $x $y", x in -box * .02f..box * 1.02f && y in -box * .02f..box * 1.02f)
+            }
+        }
     }
 }
