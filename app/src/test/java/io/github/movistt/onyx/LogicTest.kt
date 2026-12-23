@@ -95,4 +95,13 @@ class LogicTest {
             }
         }
     }
+    @Test fun bereiche() {
+        assertEquals(Area.SOCIAL, areaOf("com.discord", -1))
+        assertEquals(Area.GAMES, areaOf("foo.bar", 0))
+        assertEquals(Area.PHONE, areaOf("com.nothing.camera", -1))
+        assertEquals(Area.MONEY, areaOf("de.meinebank.app", -1))
+        // Bereiche mit nur einer App landen bei „Weitere“, und keine App geht verloren
+        val l = areas(listOf("com.discord", "com.whatsapp", "com.waze", "foo.bar")) { areaOf(it, -1) }
+        assertEquals(listOf(Area.SOCIAL to listOf("com.discord", "com.whatsapp"), Area.MORE to listOf("com.waze", "foo.bar")), l)
+    }
 }

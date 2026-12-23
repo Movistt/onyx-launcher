@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
         else store.launcher.getShortcuts(LauncherApps.ShortcutQuery().setPackage(a.pkg).setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST), a.info.user).orEmpty()
             .filter { it.isEnabled && (it.activity == null || it.activity == a.info.componentName) }.sortedBy { it.rank }.take(4)
     }.getOrDefault(emptyList())
+    fun openShort(i: Item, from: android.graphics.Rect?): Boolean { val a = store.app(i.key) ?: return false; return runCatching { store.launcher.startShortcut(a.pkg, i.glyph, from, fog(), a.info.user) }.isSuccess }
     fun openShortcut(s: ShortcutInfo): Boolean = runCatching { store.launcher.startShortcut(s, null, fog()) }.isSuccess
 
     fun askDefault() {

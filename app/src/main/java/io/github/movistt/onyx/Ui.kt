@@ -78,7 +78,7 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     fun x(c: Int) = side + c * cw + (cw - s) / 2
     fun y(r: Int) = gridTop + r * ch + (ch - s - lab) / 2
     fun rect(i: Item): Rect = if (i.page < 0) Rect(Offset(x(i.c), dockY + (dockH - s) / 2), androidx.compose.ui.geometry.Size(s, s))
-        else if (i.kind == Kind.OWN && i.h == 1) Rect(x(i.c), gridTop + i.r * ch + 6 * dp, x(i.c + i.w - 1) + s, gridTop + (i.r + 1) * ch - 6 * dp)
+        else if ((i.kind == Kind.OWN || i.kind == Kind.SHORT) && i.h == 1) Rect(x(i.c), gridTop + i.r * ch + 6 * dp, x(i.c + i.w - 1) + s, gridTop + (i.r + 1) * ch - 6 * dp)
         else Rect(x(i.c), y(i.r), x(i.c + i.w - 1) + s, y(i.r + i.h - 1) + s)
 }
 

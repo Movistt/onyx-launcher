@@ -1,5 +1,11 @@
 package io.github.movistt.onyx
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.foundation.Image
 import android.os.Bundle
 import android.util.SizeF
 import android.view.HapticFeedbackConstants
@@ -80,9 +86,9 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     fun go(p: Int) = scope.launch { delay(30); pager.animateScrollToPage(p.coerceIn(0, max(0, pager.pageCount - 1)), animationSpec = tween(420, easing = FastOutSlowInEasing)) }
 
     /** Der Start löst sich in Nebel auf, während die App erscheint. */
-    fun launch(key: String, from: Rect? = null, counted: Boolean = false) {
+    fun launch(key: String, from: Rect? = null) {
         val a = store.app(key) ?: return
-        if (counted) store.count(a.key)
+        store.count(a.key)
         if (a.pkg == act.packageName) { over = Over.Options; return }
         leave { act.openApp(a, from) }
     }
@@ -238,6 +244,18 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
             .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+    } else if (i.kind == Kind.SHORT) {
+        val b = 1 - store.clear
+        val from = store.app(i.key)?.let { store.nameOf(it) }
+        val img by produceState<ImageBitmap?>(null, i.id) { value = withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }
+        Row(modifier.semantics(mergeDescendants = true) { role = Role.Button; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
+            .size(w, h).glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at).padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(s * .86f), Alignment.Center) { img?.let { Image(it, null, Modifier.requiredSize(s * .98f), filterQuality = FilterQuality.High) } }
+            Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                T(i.name, 14.dp, w = 600, lines = 2, height = 1.15f)
+                if (from != null) T(from, 11.5.dp, Modifier.padding(top = 2.dp), color = Soft)
+            }
+        }
     } else {
         val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
         Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
@@ -336,6 +354,7 @@ fun Ui.tap(i: Item, g: Geo) {
         Kind.APP -> launch(i.key, g.rect(i))
         Kind.FOLDER -> over = Over.Folder(i.id, g.rect(i))
         Kind.EXT -> {}
+        Kind.SHORT -> leave { act.openShort(i, g.rect(i).let { android.graphics.Rect(it.left.toInt(), it.top.toInt(), it.right.toInt(), it.bottom.toInt()) }) }
         Kind.OWN -> when (Own.valueOf(i.key)) {
             Own.TALL, Own.ROUND, Own.CLOCK, Own.WORDS -> leave { act.openClock() }
             Own.AGENDA -> if (store.agendaOk) leave { act.openCalendar() } else act.askCalendar()

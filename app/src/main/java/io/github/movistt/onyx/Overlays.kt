@@ -1,5 +1,17 @@
 package io.github.movistt.onyx
 
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
 import android.provider.Settings
@@ -88,6 +100,42 @@ private fun appear(ms: Int = 260): State<Float> {
     return a.asState()
 }
 
+/**
+ * Runterwischen schließt: Steht die Liste ganz oben, folgt die Fläche dem Finger und geht nach genug Weg oder Schwung zu.
+ * Sonst scrollt die Liste ganz normal. Funktioniert auch neben der Liste, zum Beispiel am Suchfeld.
+ */
+@Composable
+private fun Modifier.pullToClose(ui: Ui): Modifier {
+    val scope = rememberCoroutineScope()
+    val pull = remember { Animatable(0f) }
+    val dp = LocalDensity.current.density
+    fun drag(y: Float) { scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pull.snapTo((pull.value + y).coerceAtLeast(0f)) } }
+    fun end(speed: Float) { if (pull.value > 110 * dp || pull.value > 12 * dp && speed > 900 * dp) ui.over = null else scope.launch { pull.animateTo(0f, tween(220)) } }
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (pull.value <= 0f || available.y >= 0f) return Offset.Zero
+                val y = available.y.coerceAtLeast(-pull.value)
+                drag(y)
+                return Offset(0f, y)
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+                drag(available.y)
+                return Offset(0f, available.y)
+            }
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pull.value <= 0f) return Velocity.Zero
+                end(available.y)
+                return available
+            }
+        }
+    }
+    return nestedScroll(nested)
+        .draggable(rememberDraggableState { drag(it) }, Orientation.Vertical, onDragStopped = { end(it) })
+        .graphicsLayer { translationY = pull.value * .8f; alpha = 1 - (pull.value / (420 * dp)).coerceIn(0f, .7f) }
+}
+
 /** Fläche von unten mit Titel und Schließen-Knopf. */
 @Composable
 private fun Sheet(ui: Ui, title: String, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
@@ -108,14 +156,14 @@ private fun Sheet(ui: Ui, title: String, full: Boolean = false, content: @Compos
 }
 
 @Composable
-private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, onGo: () -> Unit = {}, onChange: (String) -> Unit) {
+private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, look: Modifier = Modifier.background(Color(0xD91C1C21), CircleShape).border(1.dp, Hair, CircleShape), onFocus: () -> Unit = {}, onGo: () -> Unit = {}, onChange: (String) -> Unit) {
     val f = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (focus) { delay(60); f.requestFocus() } }
-    Row(modifier.fillMaxWidth().heightIn(min = 50.dp).background(Color(0xD91C1C21), CircleShape).border(1.dp, Hair, CircleShape).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 50.dp).then(look).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         if (glyph != null) { Glyph(glyph, 20.dp); Spacer(Modifier.width(10.dp)) }
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) T(hint, 16.dp, color = Soft, system = true)
-            BasicTextField(value, onChange, Modifier.fillMaxWidth().focusRequester(f).semantics { contentDescription = hint }, singleLine = true, cursorBrush = SolidColor(Color.White),
+            BasicTextField(value, onChange, Modifier.fillMaxWidth().focusRequester(f).onFocusChanged { if (it.isFocused) onFocus() }.semantics { contentDescription = hint }, singleLine = true, cursorBrush = SolidColor(Color.White),
                 textStyle = TextStyle(color = Color.White, fontSize = 16.sp, fontFamily = Inter, fontWeight = FontWeight(400)), keyboardOptions = KeyboardOptions(imeAction = action), keyboardActions = KeyboardActions { onGo() })
         }
         if (value.isNotEmpty()) Box(Modifier.size(44.dp).clip(CircleShape).clickable { onChange("") }.semantics { contentDescription = "Leeren" }, Alignment.Center) { Glyph("x", 16.dp, color = Soft) }
@@ -148,7 +196,7 @@ private fun AppRow(ui: Ui, a: AppInfo, checked: Boolean? = null, onLong: ((Rect)
 
 // ---------- Menüs
 
-private class Act(val glyph: String, val text: String, val icon: ImageBitmap? = null, val run: () -> Unit)
+private class Act(val glyph: String, val text: String, val icon: ImageBitmap? = null, val pin: (() -> Unit)? = null, val run: () -> Unit)
 
 @Composable
 private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>) {
@@ -162,10 +210,15 @@ private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>) {
     Column(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }.onSizeChanged { size = it }.graphicsLayer { val s = .92f + .08f * a; scaleX = s; scaleY = s; alpha = if (size == IntSize.Zero) 0f else a }
         .width(256.dp).heightIn(max = with(d) { (geo.H - geo.top - geo.bottom - 2 * gap).toDp() }).clip(RoundedCornerShape(24.dp)).background(Panel).border(1.dp, Hair, RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         if (title != null) T(title, 13.dp, Modifier.padding(horizontal = 18.dp, vertical = 8.dp), w = 600, color = Soft, system = true)
-        for (i in acts) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = i.run).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        for (i in acts) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = i.run).padding(start = 18.dp, end = if (i.pin != null) 4.dp else 18.dp, top = if (i.pin != null) 0.dp else 6.dp, bottom = if (i.pin != null) 0.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Funktionen der App: links ihr Symbol, rechts ein Plus, das sie als Widget auf den Start legt
+            if (i.pin != null) {
+                Box(Modifier.size(26.dp), Alignment.Center) { if (i.icon != null) Image(i.icon, null, Modifier.requiredSize(42.dp)) else Glyph(i.glyph, 20.dp, color = Soft) }
+                Spacer(Modifier.width(12.dp))
+            }
             T(i.text, 15.dp, Modifier.weight(1f), lines = 2, system = true)
-            Spacer(Modifier.width(12.dp))
-            if (i.icon != null) Image(i.icon, null, Modifier.size(22.dp)) else Glyph(i.glyph, 22.dp)
+            if (i.pin != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = i.pin).semantics { contentDescription = "${i.text} als Widget hinzufügen" }, Alignment.Center) { Glyph("plus-circle", 22.dp, color = Soft) }
+            else { Spacer(Modifier.width(12.dp)); if (i.icon != null) Image(i.icon, null, Modifier.size(22.dp)) else Glyph(i.glyph, 22.dp) }
         }
     }
 }
@@ -181,8 +234,9 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
     val shorts by produceState(emptyList<Act>(), key) {
         if (app != null) value = withContext(Dispatchers.IO) {
             ui.act.shortcuts(app).map { s ->
-                val ic = runCatching { store.launcher.getShortcutIconDrawable(s, 320)?.let { monoIcon(it, 96).asImageBitmap() } }.getOrNull()
-                Act("arrow-right", (s.shortLabel ?: s.longLabel ?: "Kurzbefehl").toString(), ic) { ui.leave { ui.act.openShortcut(s) } }
+                val ic = runCatching { store.launcher.getShortcutIconDrawable(s, 480)?.let { shortcutLogo(it) } }.getOrNull()
+                val text = (s.shortLabel ?: s.longLabel ?: "Kurzbefehl").toString()
+                Act("arrow-right", text, ic?.asImageBitmap(), pin = { ui.over = null; ui.go(store.addShort(app, s.id, text, ic, ui.page)); ui.toast = "Als Widget hinzugefügt" }) { ui.leave { ui.act.openShortcut(s) } }
             }
         }
     }
@@ -224,6 +278,10 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
             Kind.EXT -> {
                 add("swap", "Größe ändern", false) { ui.over = Over.Resize(i.id) }
                 if (store.widgets.getAppWidgetInfo(i.wid)?.let { it.configure != null && it.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0 } == true) add("gear-six", "Widget einrichten") { ui.act.reconfigure(i.wid) }
+                add("minus-circle", "Widget entfernen") { store.remove(setOf(i.id)) }
+            }
+            Kind.SHORT -> {
+                add("pencil-simple", "Umbenennen", false) { ui.over = Over.Rename(i, null) }
                 add("minus-circle", "Widget entfernen") { store.remove(setOf(i.id)) }
             }
             Kind.APP -> add("minus-circle", "Vom Start entfernen") { store.remove(setOf(i.id)) }
@@ -292,34 +350,95 @@ private val SETTINGS = listOf(
     Triple("Telefoninfo", "version android gerät", Settings.ACTION_DEVICE_INFO_SETTINGS), Triple("Einstellungen", "", Settings.ACTION_SETTINGS),
 )
 
+/** Glasfläche, die ihre Lage selbst verfolgt. Für alles, was im Menü liegt oder mitscrollt. */
+@Composable
+private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x21FFFFFF), low: Color = Color(0x5714161B)): Modifier {
+    var at by remember { mutableStateOf(Offset.Zero) }
+    val r = with(LocalDensity.current) { radius.toPx() }
+    return onGloballyPositioned { at = it.positionInRoot() }.glass(roundPath(r), top, low, ui.store.wallAt(ui.page), r) { at }
+}
+
+/** Was das App-Menü gerade zeigt: Würfel, alle Apps oder einen Bereich. */
+private class Part(val title: String, val apps: List<AppInfo>)
+
 @Composable
 private fun Search(ui: Ui) {
     val store = ui.store
     var q by remember { mutableStateOf("") }
+    var part by remember { mutableStateOf<Part?>(null) }
+    val focus = LocalFocusManager.current
     val t = q.trim()
-    val all = store.apps.filter { it.key !in store.hidden }
+    val all = remember(store.apps, store.hidden) { store.apps.filter { it.key !in store.hidden } }
     val hits = remember(t, all, store.names) { if (t.isEmpty()) emptyList() else all.mapNotNull { a -> rank(store.nameOf(a), t)?.let { it to a } }.sortedBy { it.first }.map { it.second } }
     val sum = remember(t) { calc(t) }
     val sets = remember(t) { if (t.length < 2) emptyList() else SETTINGS.filter { rank(it.first, t).let { r -> r != null && r < 2 } || norm(it.second).split(' ').any { w -> w.startsWith(norm(t)) } }.take(3) }
-    val often = remember(store.items, store.apps) { store.often() }
+    val tiles = remember(all) { listOf(Part("Oft benutzt", store.often())).filter { it.apps.isNotEmpty() } + areas(all) { it.area }.map { (a, l) -> Part(a.label, l) } }
     val a by appear()
-    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key, counted = true); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
-    fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> ui.launch(x.key, r, true) } }
+    fun back() { q = ""; part = null; focus.clearFocus() }
+    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
+    fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> ui.launch(x.key, r) } }
+    BackHandler(part != null || t.isNotEmpty()) { back() }
     Scrim(ui)
-    Column(Modifier.fillMaxSize().graphicsLayer { translationY = (1 - a) * 60.dp.toPx(); alpha = a }.statusBarsPadding().imePadding()) {
-        Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 20.dp), action = ImeAction.Go, onGo = ::go) { q = it }
-        LazyColumn(Modifier.weight(1f, fill = false).padding(start = 16.dp, end = 16.dp, bottom = 16.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xE018181C)).border(1.dp, Hair, RoundedCornerShape(26.dp)), contentPadding = PaddingValues(vertical = 10.dp)) {
-            if (t.isEmpty()) {
-                if (often.isNotEmpty()) { item { Head("Oft gesucht") }; rows(often, "o") }
-                item { Head("Alle Apps") }
-                rows(all, "a")
-            } else {
-                if (sum != null) item { Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { Glyph("calculator", 30.dp); Spacer(Modifier.width(16.dp)); T("= $sum", 32.dp, w = 300, system = true) } }
-                rows(hits, "h")
-                if (sets.isNotEmpty()) { item { Head("Einstellungen") }; items(sets) { s -> Line("gear-six", s.first) { ui.leave { ui.act.open(Intent(s.third)) } } } }
-                if (sum == null) item { Head("Web"); Line("globe-simple", "„$t“ im Web suchen") { ui.leave { ui.act.web(t) } } }
+    Column(Modifier.fillMaxSize().pullToClose(ui).graphicsLayer { translationY = (1 - a) * 60.dp.toPx(); alpha = a }.statusBarsPadding().imePadding()) {
+        Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), focus = false, action = ImeAction.Go, look = Modifier.pane(ui, 25.dp, Color(0x29FFFFFF), Color(0x1FFFFFFF)),
+            onFocus = { if (part == null) part = Part("Alle Apps", all) }, onGo = ::go) { q = it }
+        val open = part
+        if (open == null && t.isEmpty()) Cubes(ui, tiles) { focus.clearFocus(); part = it }
+        else key(open) {
+            val b by appear(220)
+            LazyColumn(Modifier.weight(1f, fill = false).padding(start = 16.dp, end = 16.dp, bottom = 16.dp).graphicsLayer { alpha = b; scaleX = .96f + .04f * b; scaleY = scaleX; transformOrigin = TransformOrigin(.5f, 0f) }
+                .pane(ui, 30.dp).clip(RoundedCornerShape(30.dp)), contentPadding = PaddingValues(vertical = 8.dp)) {
+                if (t.isEmpty() && open != null) {
+                    item {
+                        Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { back() }.semantics { contentDescription = "Zurück zu den Bereichen" }, Alignment.Center) { Glyph("arrow-left", 20.dp, color = Soft) }
+                            T(open.title, 17.dp, Modifier.padding(start = 6.dp).semantics { heading() }, w = 600, system = true)
+                        }
+                    }
+                    rows(open.apps, "a")
+                } else {
+                    if (sum != null) item { Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { Glyph("calculator", 30.dp); Spacer(Modifier.width(16.dp)); T("= $sum", 32.dp, w = 300, system = true) } }
+                    rows(hits, "h")
+                    if (sets.isNotEmpty()) { item { Head("Einstellungen") }; items(sets) { s -> Line("gear-six", s.first) { ui.leave { ui.act.open(Intent(s.third)) } } } }
+                    if (sum == null) item { Head("Web"); Line("globe-simple", "„$t“ im Web suchen") { ui.leave { ui.act.web(t) } } }
+                }
             }
         }
+    }
+}
+
+/** Die Bereiche als Glas-Würfel: drei große Apps, unten rechts vier kleine. Die kleinen öffnen die ganze Liste. */
+@Composable
+private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, open: (Part) -> Unit) {
+    LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        items(tiles, key = { it.title }) { p ->
+            // In der Vorschau stehen die am meisten benutzten vorn, in der Liste gilt das Alphabet
+            val l = remember(p) { if (p.title == "Oft benutzt") p.apps else p.apps.sortedByDescending { ui.store.uses(it) } }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f).pane(ui, 32.dp)) {
+                    val pad = maxWidth * .08f
+                    val cell = (maxWidth - pad * 2) / 2
+                    val more = l.size > 4
+                    l.take(if (more) 3 else 4).forEachIndexed { n, x ->
+                        Box(Modifier.offset(pad + cell * (n % 2), pad + cell * (n / 2)).size(cell), Alignment.Center) { CubeApp(ui, x, cell * .74f) }
+                    }
+                    if (more) Box(Modifier.offset(pad + cell, pad + cell).size(cell).clip(RoundedCornerShape(20.dp)).clickable(role = Role.Button) { open(p) }.semantics { contentDescription = "${p.title}: alle ${p.apps.size} Apps zeigen" }) {
+                        val small = cell * .4f
+                        l.drop(3).take(4).forEachIndexed { n, x -> Box(Modifier.offset(cell * .08f + cell * .42f * (n % 2), cell * .08f + cell * .42f * (n / 2)).size(cell * .42f), Alignment.Center) { IconTile(ui.store, x, ui.store.glyphOf(x), small) } }
+                    }
+                }
+                T(p.title, 13.5.dp, Modifier.fillMaxWidth().clip(CircleShape).clickable(role = Role.Button) { open(p) }.padding(vertical = 8.dp), w = 500, color = Color(0xFFE4E7EB), align = TextAlign.Center, system = true)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CubeApp(ui: Ui, x: AppInfo, s: Dp) {
+    var at by remember { mutableStateOf(Rect.Zero) }
+    Box(Modifier.clip(RoundedCornerShape(20.dp)).combinedClickable(role = Role.Button, onLongClick = { ui.buzz(); ui.over = Over.Menu(null, x.key, at) }) { ui.launch(x.key, at) }.semantics { contentDescription = ui.store.nameOf(x) }) {
+        IconTile(ui.store, x, ui.store.glyphOf(x), s, Modifier.onGloballyPositioned { at = it.boundsInRoot() })
     }
 }
 
@@ -428,7 +547,7 @@ private fun SymbolSheet(ui: Ui, o: Over.Symbols) = Sheet(ui, "Symbol wählen", t
 private fun RenameSheet(ui: Ui, o: Over.Rename) = Sheet(ui, "Umbenennen") {
     val app = o.key?.let { ui.store.app(it) }
     var t by remember { mutableStateOf(o.item?.name ?: app?.let { ui.store.nameOf(it) }.orEmpty()) }
-    fun save() { if (o.item != null) ui.store.replace(o.item.copy(name = t.trim().ifEmpty { "Ordner" })) else o.key?.let { ui.store.rename(it, if (t.trim() == app?.label) "" else t) }; ui.over = null }
+    fun save() { if (o.item != null) ui.store.replace(o.item.copy(name = t.trim().ifEmpty { if (o.item.kind == Kind.SHORT) o.item.name else "Ordner" })) else o.key?.let { ui.store.rename(it, if (t.trim() == app?.label) "" else t) }; ui.over = null }
     Field(t, app?.label ?: "Name", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), glyph = "pencil-simple", action = ImeAction.Done, onGo = ::save) { t = it }
     Button("Speichern", true, Modifier.fillMaxWidth().padding(16.dp)) { save() }
 }

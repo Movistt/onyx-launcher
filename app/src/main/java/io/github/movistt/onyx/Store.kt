@@ -42,7 +42,9 @@ class OnyxApp : Application() {
 /** Leer: Android gibt laufende Medien nur an Apps mit diesem Zugriff heraus. */
 class MusicAccess : NotificationListenerService()
 
-class AppInfo(val key: String, val pkg: String, val label: String, val info: LauncherActivityInfo)
+class AppInfo(val key: String, val pkg: String, val label: String, val info: LauncherActivityInfo) {
+    val area by lazy { areaOf(pkg, runCatching { info.applicationInfo.category }.getOrDefault(-1)) }
+}
 class Weather(val temp: Int, val code: Int, val day: Boolean, val max: Int, val min: Int, val at: Long)
 class City(val name: String, val detail: String, val lat: Double, val lon: Double)
 class Event(val title: String, val whenText: String)
@@ -168,15 +170,16 @@ class Store(val ctx: Context) {
 
     private fun dropPackage(pkg: String) {
         val gone = { k: String -> k.substringBefore('/') == pkg }
-        update(items.filterNot { it.kind == Kind.APP && gone(it.key) }.map { if (it.kind == Kind.FOLDER) it.copy(kids = it.kids.filterNot(gone)) else it })
+        update(items.filterNot { (it.kind == Kind.APP || it.kind == Kind.SHORT) && gone(it.key) }.map { if (it.kind == Kind.FOLDER) it.copy(kids = it.kids.filterNot(gone)) else it })
     }
 
     val onHome: Set<String> get() = items.flatMap { if (it.kind == Kind.FOLDER) it.kids else if (it.kind == Kind.APP) listOf(it.key) else emptyList() }.toSet()
 
-    /** Die drei Apps, die am häufigsten über die Suche geöffnet werden und nicht auf dem Start liegen. */
+    fun uses(a: AppInfo) = counts[a.key]?.toIntOrNull() ?: 0
+    /** Am häufigsten geöffnete Apps, am Anfang danach die vom Start. */
     fun often(): List<AppInfo> {
-        val home = onHome
-        return apps.filter { it.key !in home && it.key !in hidden && (counts[it.key]?.toIntOrNull() ?: 0) > 0 }.sortedByDescending { counts[it.key]!!.toInt() }.take(3)
+        val seen = apps.filter { it.key !in hidden }
+        return (seen.filter { uses(it) > 0 }.sortedByDescending { uses(it) } + onHome.mapNotNull { app(it) }.filter { it.key !in hidden }).distinct().take(12)
     }
     fun count(key: String) { counts = counts + (key to ((counts[key]?.toIntOrNull() ?: 0) + 1).toString()); saveMap("counts", counts) }
     fun rename(key: String, n: String) { names = if (n.isBlank()) names - key else names + (key to n.trim()); saveMap("names", names) }
@@ -203,8 +206,11 @@ class Store(val ctx: Context) {
             kept.compact()
         }
         val lost = items.filter { o -> o.kind == Kind.EXT && clean.none { it.wid == o.wid } }
+        val gone = items.filter { o -> o.kind == Kind.SHORT && clean.none { it.id == o.id } }
         items = clean
         lost.forEach { host.deleteAppWidgetId(it.wid) }
+        gone.forEach { shortFile(it).delete() }
+        gone.mapNotNull { app(it.key) }.distinct().forEach { pin(it) }
         prefs.edit().putString("items", JSONArray(clean.map { i ->
             JSONObject().put("id", i.id).put("kind", i.kind.name).put("p", i.page).put("r", i.r).put("c", i.c).put("w", i.w).put("h", i.h)
                 .put("key", i.key).put("kids", JSONArray(i.kids)).put("name", i.name).put("glyph", i.glyph).put("wid", i.wid)
@@ -232,11 +238,25 @@ class Store(val ctx: Context) {
         update(l)
         return last.coerceAtMost(pages - 1)
     }
-    fun addWidget(page: Int, kind: Kind, w: Int, h: Int, key: String = "", wid: Int = 0): Int {
+    fun addWidget(page: Int, kind: Kind, w: Int, h: Int, key: String = "", wid: Int = 0, name: String = "", glyph: String = ""): Int {
         val (p, r, c) = items.free(page, w, h)
-        update(items + Item(newId(), kind, p, r, c, w, h, key = key, wid = wid))
+        update(items + Item(newId(), kind, p, r, c, w, h, key = key, wid = wid, name = name, glyph = glyph))
         return p.coerceAtMost(pages - 1)
     }
+
+    // ---------- Funktionen einer App als Widget
+
+    fun shortFile(i: Item) = File(ctx.filesDir, "short_${i.id}.png")
+
+    /** Legt eine App-Funktion auf den Start und merkt sich ihr Bild. Angeheftet bleibt sie gültig, auch wenn die App sie später nicht mehr vorschlägt. */
+    fun addShort(a: AppInfo, id: String, text: String, icon: Bitmap?, page: Int): Int {
+        val f = shortFile(Item(newId(), Kind.SHORT, 0, 0, 0))
+        f.delete()
+        if (icon != null) runCatching { f.outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        return addWidget(page, Kind.SHORT, 2, 1, key = a.key, name = text, glyph = id).also { pin(a) }
+    }
+    private fun pin(a: AppInfo) { runCatching { launcher.pinShortcuts(a.pkg, items.filter { it.kind == Kind.SHORT && app(it.key)?.let { o -> o.pkg == a.pkg && o.info.user == a.info.user } == true }.map { it.glyph }.distinct(), a.info.user) } }
+
     fun takeOff(keys: Set<String>) = update(items.filterNot { it.kind == Kind.APP && it.key in keys }.map { if (it.kind == Kind.FOLDER) it.copy(kids = it.kids - keys) else it })
     fun remove(ids: Set<Long>) = update(items.filterNot { it.id in ids })
     fun replace(i: Item) = update(items.map { if (it.id == i.id) i else it })

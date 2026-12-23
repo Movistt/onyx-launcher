@@ -86,7 +86,8 @@ fun timeWords(hour: Int, minute: Int): List<String> {
     }
 }
 
-enum class Kind { APP, FOLDER, OWN, EXT }
+/** SHORT ist eine einzelne Funktion einer App, zum Beispiel „Neuer Chat“: key = App, glyph = Kennung, name = Text. */
+enum class Kind { APP, FOLDER, OWN, EXT, SHORT }
 
 /** Ein Feld auf dem Start. page = -1 ist das Dock, Reihen und Spalten zählen ab 0. */
 data class Item(
@@ -115,4 +116,39 @@ fun List<Item>.free(from: Int, w: Int, h: Int): Triple<Int, Int, Int> {
 fun List<Item>.compact(): List<Item> {
     val used = filter { it.page >= 0 }.map { it.page }.distinct().sorted()
     return map { if (it.page < 0) it else it.copy(page = used.indexOf(it.page)) }
+}
+
+/** Bereiche im App-Menü. */
+enum class Area(val label: String) { SOCIAL("Soziales"), MEDIA("Medien"), SHOP("Einkaufen"), DAILY("Alltag"), GAMES("Spiele"), TRAVEL("Unterwegs"), MONEY("Geld"), PHONE("Handy"), MORE("Weitere") }
+
+private val AREAS: Map<String, Area> = mapOf(
+    Area.SOCIAL to "com.discord com.reddit.frontpage com.whatsapp com.whatsapp.w4b com.instagram.android com.instagram.lite com.instagram.barcelona com.zhiliaoapp.musically com.ss.android.ugc.trill com.snapchat.android org.telegram.messenger org.telegram.messenger.web org.thunderdog.challegram com.facebook.orca com.facebook.katana com.facebook.lite com.twitter.android xyz.blueskyweb.app org.joinmastodon.android com.pinterest com.linkedin.android com.tumblr com.bereal.ft org.thoughtcrime.securesms com.viber.voip com.tencent.mm com.skype.raider com.tinder com.bumble.app com.google.android.apps.tachyon",
+    Area.MEDIA to "com.spotify.music com.spotify.lite com.soundcloud.android com.apple.android.music deezer.android.app com.aspiro.tidal com.amazon.mp3 com.audible.application com.shazam.android com.google.android.youtube app.revanced.android.youtube com.google.android.apps.youtube.music app.revanced.android.apps.youtube.music com.netflix.mediaclient com.amazon.avod.thirdpartyclient com.crunchyroll.crunchyroid tv.twitch.android.app com.plexapp.android org.videolan.vlc com.dazn com.disney.disneyplus com.google.android.videos de.zdf.android.mediathek de.swr.ard.avp.mobile.android.phone de.rtli.tvnow tv.waipu.app com.zattoo.player com.amazon.kindle com.google.android.apps.photos com.patreon.android",
+    Area.SHOP to "com.ebay.mobile com.ebay.kleinanzeigen com.amazon.mShop.android.shopping com.lidl.eci.lidlplus de.aldi.nord.app de.zalando.mobile com.etsy.android com.alibaba.aliexpresshd com.zzkko com.einnovation.temu com.ingka.ikea.app com.mcdonalds.mobileapp de.mcdonalds.mcdonaldsinfoapp de.burgerking.kingfinder com.starbucks.mobilecard de.dhl.paket de.rewe.app.mobile de.edeka.app.android com.yopeso.lieferando com.ubercab.eats com.kickstarter.kickstarter com.adidas.app com.nike.omega",
+    Area.DAILY to "com.google.android.gm com.microsoft.office.outlook ch.protonmail.android com.google.android.calendar com.google.android.keep com.google.android.apps.docs com.dropbox.android notion.id md.obsidian com.evernote com.trello com.figma.mirror com.canva.editor com.deepl.mobiletranslator com.google.android.apps.translate com.openai.chatgpt com.anthropic.claude ai.perplexity.app.android com.google.android.apps.bard com.Slack com.microsoft.teams us.zoom.videomeetings com.github.android org.wikipedia com.duolingo com.strava com.fitbit.FitbitMobile com.nike.ntc com.google.android.apps.fitness com.nextcloud.client com.x8bit.bitwarden com.google.android.googlequicksearchbox com.android.chrome com.chrome.beta org.mozilla.firefox com.brave.browser com.opera.browser com.opera.gx com.duckduckgo.mobile.android com.microsoft.emmx",
+    Area.GAMES to "com.roblox.client com.epicgames.portal com.ea.gp.fifamobile com.scee.psxandroid com.microsoft.xboxone.smartglass com.nintendo.znca com.tencent.ig com.chess com.valvesoftware.android.steam.community com.valvesoftware.android.steam.friendsui com.google.android.play.games com.mojang.minecraftpe com.supercell.clashroyale com.supercell.brawlstars com.supercell.clashofclans",
+    Area.TRAVEL to "com.google.android.apps.maps com.waze net.osmand com.ubercab me.lyft.android ee.mtakso.client de.hafas.android.db de.bahn.dbnav de.flixbus.app com.lufthansa.android.lufthansa com.airbnb.android com.booking com.tripadvisor.tripadvisor de.komoot.android com.google.android.projection.gearhead",
+    Area.MONEY to "com.paypal.android.p2pmobile com.myklarnamobile com.revolut.revolut de.number26.android com.transferwise.android com.google.android.apps.walletnfcrel com.starfinanz.smob.android.sfinanzstatus de.ingdiba.bankingapp de.commerzbanking.mobil de.traderepublic.app",
+    Area.PHONE to "com.google.android.dialer com.google.android.apps.messaging com.google.android.contacts com.google.android.GoogleCamera com.google.android.deskclock com.google.android.calculator com.google.android.documentsui com.google.android.apps.nbu.files com.google.android.apps.weather com.google.android.apps.recorder com.google.android.apps.safetyhub com.google.android.apps.chromecast.app com.android.vending",
+).flatMap { (a, p) -> p.split(' ').map { it to a } }.toMap()
+
+/** Ordnet eine App ein: bekannte Pakete zuerst, dann die Angabe der App selbst (ApplicationInfo.category), dann der Paketname. */
+fun areaOf(pkg: String, category: Int): Area = AREAS[pkg] ?: when (category) {
+    0 -> Area.GAMES
+    1, 2, 3, 5 -> Area.MEDIA
+    4 -> Area.SOCIAL
+    6 -> Area.TRAVEL
+    7 -> Area.DAILY
+    else -> when {
+        listOf("bank", "sparkasse", "finanz").any { it in pkg.lowercase() } -> Area.MONEY
+        listOf("com.android.", "com.nothing.", "com.samsung.", "com.sec.").any { pkg.startsWith(it) } -> Area.PHONE
+        else -> Area.MORE
+    }
+}
+
+/** Füllt die Bereiche. Bereiche mit nur einer App wandern zu „Weitere“, das immer am Ende steht. */
+fun <A> areas(apps: List<A>, of: (A) -> Area): List<Pair<Area, List<A>>> {
+    val big = apps.groupBy(of).filter { it.value.size > 1 && it.key != Area.MORE }
+    val rest = apps.filter { of(it) !in big }
+    return Area.entries.mapNotNull { a -> big[a]?.let { a to it } } + if (rest.isEmpty()) emptyList() else listOf(Area.MORE to rest)
 }

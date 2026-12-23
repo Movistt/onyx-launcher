@@ -189,6 +189,9 @@ fun appLogo(d: Drawable, pkg: String, label: String, look: Look): Bitmap {
     return free(d, look == Look.AUTO)
 }
 
+/** Symbol einer App-Funktion, freigestellt und im selben Silber wie die Logos. */
+fun shortcutLogo(d: Drawable): Bitmap = free(d, true)
+
 /** Stellt das Logo frei: bevorzugt die einfarbige Version der App, sonst das Icon ohne seinen Hintergrund. */
 private fun free(d: Drawable, single: Boolean): Bitmap {
     val n = 384
