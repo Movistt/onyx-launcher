@@ -33,6 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -81,6 +82,8 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     var drag by mutableStateOf<Drag?>(null)
     var dragAt by mutableStateOf(Offset.Zero)
     var toast by mutableStateOf<String?>(null)
+    /** Die laufende Berührung war ein langes Drücken. */
+    var held = false
     var geo by mutableStateOf<Geo?>(null)
     lateinit var pager: PagerState
     val fog = Animatable(0f)
@@ -148,6 +151,10 @@ fun HomeScreen(ui: Ui) {
             return -e * (geo.gridTop + (row + 1) * geo.ch + 60 * geo.dp) to e * (if ((row + col) % 2 == 0) 9f else -9f)
         }
         val pos = { pager.currentPage + pager.currentPageOffsetFraction }
+        val show = dockShow(ui, pos)
+        // Die Symbole folgen der Leiste nacheinander, beim Zurückkommen in umgekehrter Reihenfolge
+        fun sunk(lag: Float) = ((1 - show()) * 1.36f - lag).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+        val depth = geo.H - geo.dockY + 24 * geo.dp
 
         // ---------- Startbildschirm
         Box(
@@ -166,7 +173,7 @@ fun HomeScreen(ui: Ui) {
             }
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - ui.fog.value }) {
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = ui.drag == null && ui.over == null) { p ->
-                    Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().afterHold(ui)) {
                         store.items.filter { it.page == p }.forEach { i ->
                             key(i.id) {
                                 val r = geo.rect(i)
@@ -184,13 +191,14 @@ fun HomeScreen(ui: Ui) {
                 if (store.hint && store.wall != null && store.items.none { it.page >= 0 && (it.kind == Kind.APP || it.kind == Kind.FOLDER) }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (intro.value / INTRO).coerceIn(0f, 1f) * (1 - pos()).coerceIn(0f, 1f) })
 
                 // Dock: vier Icons auf einer Glasfläche
-                DockGlass(ui, geo, pos)
+                DockGlass(ui, geo, pos) { sunk(.36f) }
                 store.items.filter { it.page < 0 }.forEach { i ->
                     key(i.id) {
                         val r = geo.rect(i)
                         ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
                             val (y, rot) = rain(ROWS, i.c)
-                            translationY = y; rotationZ = rot; alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
+                            val low = sunk(i.c * .1f)
+                            translationY = y + low * depth; rotationZ = rot; alpha = if (ui.drag?.item?.id == i.id) 0f else 1 - low
                         }, null)
                     }
                 }
@@ -272,17 +280,34 @@ private fun Dots(ui: Ui, geo: Geo, pages: Int) {
     }
 }
 
-/** Glasfläche hinter den vier Dock-Apps. Beim Wischen blendet sie mit dem Hintergrund über. */
+/**
+ * Wie weit die Leiste zu sehen ist, 1 = ganz und 0 = unter dem Bildschirmrand. Zwischen zwei Seiten folgt sie dem Finger.
+ * Beim Ziehen einer App kommt sie überall hervor, damit man die App hineinlegen kann.
+ */
 @Composable
-private fun DockGlass(ui: Ui, geo: Geo, pos: () -> Float) {
+private fun dockShow(ui: Ui, pos: () -> Float): () -> Float {
+    val each = List(ui.pager.pageCount) { p -> key(p) { animateFloatAsState(if (ui.store.dockOn(p)) 1f else 0f, tween(460, easing = FastOutSlowInEasing), label = "leiste") } }
+    val held = animateFloatAsState(if (ui.drag?.item?.let { it.w * it.h == 1 } == true) 1f else 0f, tween(320, easing = FastOutSlowInEasing), label = "ziehen")
+    return {
+        val at = pos().coerceIn(0f, each.lastIndex.toFloat())
+        val a = each[at.toInt()].value
+        val b = each.getOrNull(at.toInt() + 1)?.value ?: a
+        max(held.value, a + (b - a) * (at % 1))
+    }
+}
+
+/** Glasfläche hinter den vier Dock-Apps. Beim Wischen blendet sie mit dem Hintergrund über. sunk = 1 heißt ganz versunken. */
+@Composable
+private fun DockGlass(ui: Ui, geo: Geo, pos: () -> Float, sunk: () -> Float) {
     val d = LocalDensity.current
     val r = geo.dockH * .42f
     val left by remember { derivedStateOf { pos().coerceAtLeast(0f).toInt() } }
     val a = ui.store.wallAt(left)
     val b = ui.store.wallAt(left + 1)
     val spot = Offset(geo.dockX, geo.dockY)
+    val depth = geo.H - geo.dockY + 24 * geo.dp
     @Composable fun pane(w: Wall?, fade: () -> Float) = Box(Modifier.offset { IntOffset(spot.x.roundToInt(), spot.y.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, with(d) { geo.dockH.toDp() })
-        .graphicsLayer { alpha = fade() }.glass(roundPath(r), Color(0x52343840), Color(0x5C202329), w, r) { spot })
+        .graphicsLayer { val s = sunk(); translationY = s * depth; alpha = fade() * (1 - s); compositingStrategy = CompositingStrategy.ModulateAlpha }.glass(roundPath(r), Color(0x52343840), Color(0x5C202329), w, r) { spot.copy(y = spot.y + sunk() * depth) })
     pane(a) { 1f }
     if (b != null && b !== a) pane(b) { (pos() - left).coerceIn(0f, 1f) }
     // Suche für die Sprachausgabe, alle anderen wischen nach oben
@@ -342,7 +367,7 @@ private fun EdgePaging(ui: Ui, geo: Geo) {
 // ---------- Tippen, Halten, Ziehen, Wischen
 
 fun Ui.hit(p: Offset, g: Geo): Item? = store.items.firstOrNull { i ->
-    (i.page < 0 || i.page == pager.currentPage) && g.rect(i).let { r -> if (i.w * i.h == 1) Rect(r.left - (g.cw - g.s) / 2, r.top - 8 * g.dp, r.right + (g.cw - g.s) / 2, r.bottom + g.lab + 8 * g.dp) else r }.contains(p)
+    (if (i.page < 0) drag != null || store.dockOn(pager.currentPage) else i.page == pager.currentPage) && g.rect(i).let { r -> if (i.w * i.h == 1) Rect(r.left - (g.cw - g.s) / 2, r.top - 8 * g.dp, r.right + (g.cw - g.s) / 2, r.bottom + g.lab + 8 * g.dp) else r }.contains(p)
 }
 
 fun Ui.tap(i: Item, g: Geo) {
@@ -387,11 +412,18 @@ private fun Ui.drop(g: Geo) {
     if (l.fits(p, r, c, i.w, i.h, i.id)) { store.replace(i.copy(page = p, r = r, c = c)); go(p) }
 }
 
+/**
+ * Verschluckt das Loslassen nach langem Drücken, damit kein Knopf in einem Widget auslöst. Sitzt innerhalb der Seiten:
+ * Diese müssen das Loslassen selbst sehen, sonst springt der nächste langsame Wisch auf die alte Seite zurück.
+ */
+private fun Modifier.afterHold(ui: Ui) = pointerInput(ui) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (ui.held) e.changes.forEach { it.consume() } } } }
+
 private enum class G { TAP, SWIPE, OTHER }
 
 private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
+        ui.held = false
         if (ui.over != null) return@awaitEachGesture
         val hit = ui.hit(down.position, g)
         val slop = viewConfiguration.touchSlop
@@ -427,10 +459,11 @@ private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
             null -> {
                 if (ui.sel != null || ui.pager.isScrollInProgress) return@awaitEachGesture
                 ui.buzz()
+                ui.held = true
                 ui.over = if (hit != null) Over.Menu(hit, null, g.rect(hit)) else Over.Free(down.position)
                 while (true) {
                     val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                    if (!c.pressed) { c.consume(); break }
+                    if (!c.pressed) break // verbraucht erst afterHold()
                     if (hit != null && ui.drag == null && (c.position - down.position).getDistance() > 14 * g.dp) {
                         ui.over = null
                         ui.dragAt = c.position

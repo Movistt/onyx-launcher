@@ -83,6 +83,11 @@ class Store(val ctx: Context) {
     var hint by mutableStateOf(prefs.getBoolean("hint", true)); private set
     /** Eigene Hintergründe einzelner Seiten. Ohne Eintrag gilt wallName. */
     var pageWalls by mutableStateOf(readMap("pageWalls").mapKeys { it.key.toInt() }); private set
+    /** Seiten, auf denen die Leiste unten ausgeblendet ist. */
+    var bare by mutableStateOf(prefs.getStringSet("bare", emptySet())!!.mapNotNull { it.toIntOrNull() }.toSet()); private set
+    fun dockOn(page: Int) = page !in bare
+    fun showDock(page: Int, on: Boolean) = keepBare(if (on) bare - page else bare + page)
+    private fun keepBare(s: Set<Int>) { if (s != bare) { bare = s; prefs.edit().putStringSet("bare", s.map { it.toString() }.toSet()).apply() } }
     private var walls by mutableStateOf<WallSet?>(null)
     val wall get() = wallAt(0)
     fun wallAt(p: Int) = walls?.at(p)
@@ -217,12 +222,13 @@ class Store(val ctx: Context) {
     fun update(l: List<Item>) {
         // Ordner mit nur einer App lösen sich auf, leere verschwinden
         val clean = l.mapNotNull { if (it.kind != Kind.FOLDER) it else when (it.kids.size) { 0 -> null; 1 -> it.copy(kind = Kind.APP, key = it.kids[0], kids = emptyList(), name = "", glyph = ""); else -> it } }.let { kept ->
-            // Fällt eine leere Seite weg, wandern die Hintergründe der folgenden Seiten mit
+            // Fällt eine leere Seite weg, wandern Hintergründe und ausgeblendete Leisten der folgenden Seiten mit
             val used = kept.filter { it.page >= 0 }.map { it.page }.distinct().sorted()
             if (pageWalls.isNotEmpty() && used.isNotEmpty() && used != used.indices.toList()) {
                 keepPageWalls(pageWalls.filterKeys { it in used }.mapKeys { used.indexOf(it.key) })
                 walls = walls?.let { WallSet(it.base, pageWalls, it.img) }
             }
+            keepBare(bare.compact(used))
             kept.compact()
         }
         val lost = items.filter { o -> o.kind == Kind.EXT && clean.none { it.wid == o.wid } }

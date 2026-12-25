@@ -304,11 +304,17 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
 
 @Composable
 private fun FreeMenu(ui: Ui, geo: Geo, o: Over.Free) {
+    val dock = ui.store.dockOn(ui.page)
     Scrim(ui)
     Popup(ui, geo, Rect(o.at, 1f), null, listOf(
         Act("plus-circle", "Apps hinzufügen") { ui.over = Over.AddApps },
         Act("puzzle-piece", "Widget hinzufügen") { ui.over = Over.Widgets() },
         Act("check-circle", "Mehrere auswählen") { ui.over = null; ui.sel = emptySet() },
+        Act(if (dock) "eye-slash" else "eye", if (dock) "Leiste hier ausblenden" else "Leiste hier einblenden") {
+            ui.over = null
+            ui.store.showDock(ui.page, !dock)
+            if (dock) ui.toast = "Länger drücken holt die Leiste zurück"
+        },
         Act("image", "Hintergrund und Einstellungen") { ui.over = Over.Options },
     ))
 }
@@ -710,6 +716,8 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
             Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0x24FFFFFF), CircleShape))
             Box(Modifier.fillMaxWidth(store.clear.coerceAtLeast(.08f)), Alignment.CenterEnd) { Box(Modifier.fillMaxWidth().height(4.dp).background(Mute, CircleShape)); Box(Modifier.size(22.dp).background(Color(0xFFD5D8DC), CircleShape)) }
         }
+        Head("Leiste unten")
+        for (p in 0 until store.pages) Line(if (store.dockOn(p)) "eye" else "eye-slash", "Auf Seite ${p + 1} zeigen", end = { Switch(store.dockOn(p)) }) { store.showDock(p, !store.dockOn(p)) }
         Head("Start")
         Line("tag", "App-Namen anzeigen", end = { Switch(store.showNames) }) { store.changeNames(!store.showNames) }
         Line("eye-slash", "Ausgeblendete Apps", if (store.hidden.isEmpty()) "Keine" else "${store.hidden.size}") { ui.over = Over.HiddenApps }

@@ -118,6 +118,9 @@ fun List<Item>.compact(): List<Item> {
     return map { if (it.page < 0) it else it.copy(page = used.indexOf(it.page)) }
 }
 
+/** Nimmt Angaben zu Seiten mit, wenn leere Seiten wegfallen. [used] sind die belegten Seiten davor, der Reihe nach. */
+fun Set<Int>.compact(used: List<Int>): Set<Int> = if (used.isEmpty()) this else mapNotNull { p -> used.indexOf(p).takeIf { it >= 0 } }.toSet()
+
 /** Bereiche im App-Menü. */
 enum class Area(val label: String) { SOCIAL("Soziales"), MEDIA("Medien"), SHOP("Einkaufen"), DAILY("Alltag"), GAMES("Spiele"), TRAVEL("Unterwegs"), MONEY("Geld"), PHONE("Handy"), MORE("Weitere") }
 

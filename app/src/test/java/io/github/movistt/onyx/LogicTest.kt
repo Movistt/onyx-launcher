@@ -40,6 +40,10 @@ class LogicTest {
         val full = (0 until 24).map { Item(it.toLong(), Kind.APP, 0, it / 4, it % 4) }
         assertEquals(Triple(1, 0, 0), full.free(0, 1, 1))
         assertEquals(listOf(0, 1, -1), listOf(Item(1, Kind.APP, 0, 0, 0), Item(2, Kind.APP, 3, 0, 0), Item(3, Kind.APP, -1, 0, 0)).compact().map { it.page })
+        // Seite 2 (Index 1) ist leer und fällt weg: Die Angabe für Seite 3 rückt mit, die für die leere Seite verschwindet
+        assertEquals(setOf(0, 1), setOf(0, 1, 2).compact(listOf(0, 2)))
+        assertEquals(setOf(0), setOf(0, 1).compact(listOf(0)))
+        assertEquals(setOf(0), setOf(0).compact(emptyList()))
     }
     @Test fun himmelUndMotiv() {
         // blauer Verlauf, darunter ein dunkler Berg mit Gipfel in der Mitte
