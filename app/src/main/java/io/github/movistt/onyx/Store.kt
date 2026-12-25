@@ -58,6 +58,9 @@ enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
     val bare get() = this == TALL || this == ROUND || this == SKY || this == STRIP || this == AGENDA
 }
 
+/** So viele eigene Hintergrundfotos bleiben gespeichert. */
+private const val KEEP = 12
+
 class Store(val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("onyx", Context.MODE_PRIVATE)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -172,6 +175,8 @@ class Store(val ctx: Context) {
     }
 
     private fun dropPackage(pkg: String) {
+        // Wird die App nur aktualisiert, bleibt alles, wie es ist
+        if (runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess) return
         val gone = { k: String -> k.substringBefore('/') == pkg }
         update(items.filterNot { (it.kind == Kind.APP || it.kind == Kind.SHORT) && gone(it.key) }.map { if (it.kind == Kind.FOLDER) it.copy(kids = it.kids.filterNot(gone)) else it })
     }
@@ -329,10 +334,18 @@ class Store(val ctx: Context) {
     fun changeWall(n: String, page: Int? = null) {
         if (page == null) { wallName = n; prefs.edit().putString("wall", n).apply(); keepPageWalls(emptyMap()) }
         else keepPageWalls(if (n == wallName) pageWalls - page else pageWalls + (page to n))
-        val used = (pageWalls.values + wallName).filter { it.startsWith("Foto") }.map { Walls.photoFile(ctx, it).name }
-        ctx.filesDir.listFiles { f -> f.name.startsWith("wall_") && f.name.endsWith(".jpg") && f.name !in used }?.forEach { it.delete() }
+        // Frühere Fotos bleiben zum Zurückholen, nur die ältesten unbenutzten gehen
+        listPhotos().drop(KEEP).filterNot { photoUsed(it) }.forEach { File(ctx.filesDir, it).delete() }
+        photos = listPhotos()
         loadWall()
     }
+
+    /** Eigene Fotos als Dateinamen, neueste zuerst. */
+    var photos by mutableStateOf(listPhotos()); private set
+    private fun listPhotos() = ctx.filesDir.listFiles { f -> f.name.startsWith("wall_") && f.name.endsWith(".jpg") }.orEmpty().sortedByDescending { it.lastModified() }.map { it.name }
+    fun photoName(file: String) = if (file == "wall_photo.jpg") "Foto" else "Foto/$file"
+    fun photoUsed(file: String) = photoName(file).let { it == wallName || it in pageWalls.values }
+    fun deletePhoto(file: String) { if (!photoUsed(file)) { File(ctx.filesDir, file).delete(); photos = listPhotos() } }
     private fun keepPageWalls(m: Map<Int, String>) {
         pageWalls = m
         saveMap("pageWalls", m.mapKeys { it.key.toString() })
@@ -345,8 +358,12 @@ class Store(val ctx: Context) {
         val have = walls?.img.orEmpty()
         wallJob?.cancel()
         wallJob = scope.launch {
-            val img = withContext(Dispatchers.Default) { (own.values + base).toSet().associateWith { have[it] ?: Walls.load(ctx, it, w, h) } }
-            walls = WallSet(base, own, img)
+            val names = (listOf(own[0] ?: base) + own.values + base).distinct()
+            val img = have.filterKeys { it in names }.toMutableMap()
+            // Jedes Bild erscheint, sobald es geladen ist, das der ersten Seite zuerst
+            for (n in names) if (n !in img) { img[n] = withContext(Dispatchers.Default) { Walls.load(ctx, n, w, h) }; walls = WallSet(base, own, img.toMap()) }
+            walls = WallSet(base, own, img.toMap())
+            for (n in names) img[n]?.takeIf { !it.ready }?.let { x -> img[n] = withContext(Dispatchers.Default) { Walls.withMask(ctx, n, x) }; walls = WallSet(base, own, img.toMap()) }
         }
     }
     fun photoWall(u: Uri, page: Int?) = scope.launch {

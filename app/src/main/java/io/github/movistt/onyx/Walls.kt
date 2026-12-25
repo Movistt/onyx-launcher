@@ -13,7 +13,8 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /** Hintergrund, einmal scharf und einmal klein und unscharf für das Glas. front deckt ab, was vor der Uhr steht. */
-class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mask: Bitmap?, private val own: Boolean) {
+/** ready = false: Das Motiv ist noch nicht gesucht, das Bild selbst ist aber schon da. */
+class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mask: Bitmap?, private val own: Boolean, val ready: Boolean = true) {
     val front: Bitmap? = mask?.extractAlpha()
     private val cw = 90
     private val ch = max(1, cw * h / w)
@@ -54,23 +55,32 @@ object Walls {
     private const val FW = 540
     private fun save(b: Bitmap, f: File, type: Bitmap.CompressFormat) { f.outputStream().use { b.compress(type, 95, it) } }
 
+    private fun photo(ctx: Context, name: String) = if (name.startsWith("Foto")) photoFile(ctx, name) else null
+    private fun maskFile(ctx: Context, key: String, w: Int, h: Int) = File(ctx.cacheDir, "front9_${key}_${w}x$h.png")
+
+    /** Sucht das Motiv eines Fotos. Das dauert, deshalb erst, wenn das Foto schon zu sehen ist. */
+    fun withMask(ctx: Context, name: String, wall: Wall): Wall {
+        val f = photo(ctx, name) ?: return wall
+        val shot = BitmapFactory.decodeFile(f.path)?.let { fit(it, wall.w, wall.h) } ?: return wall
+        val front = split(shot, max(1, FW * wall.h / wall.w)).also { save(it, maskFile(ctx, "${f.name}_${f.lastModified()}", wall.w, wall.h), Bitmap.CompressFormat.PNG) }
+        return Wall(wall.sharp, wall.blur, wall.w, wall.h, front.takeIf { it.width == FW }, false)
+    }
+
     fun load(ctx: Context, name: String, w: Int, h: Int): Wall {
-        val photo = if (name.startsWith("Foto")) photoFile(ctx, name) else null
+        val photo = photo(ctx, name)
         val shot = photo?.let { BitmapFactory.decodeFile(it.path) }?.let { fit(it, w, h) }
         val key = if (shot != null) "${photo!!.name}_${photo.lastModified()}" else if (photo != null) names[0] else name
         val pic = File(ctx.cacheDir, "wall9_${key}_${w}x$h.jpg")
-        val mask = File(ctx.cacheDir, "front9_${key}_${w}x$h.png")
+        val mask = maskFile(ctx, key, w, h)
         val fh = max(1, FW * h / w)
         var front = if (mask.exists()) BitmapFactory.decodeFile(mask.path) else null
         val bmp = shot ?: (if (front != null && pic.exists()) BitmapFactory.decodeFile(pic.path) else null) ?: run {
             front = Bitmap.createBitmap(FW, fh, Bitmap.Config.ARGB_8888)
             draw(key, w, h, Canvas(front!!).apply { scale(FW / w.toFloat(), fh / h.toFloat()) }).also { save(it, pic, Bitmap.CompressFormat.JPEG); save(front!!, mask, Bitmap.CompressFormat.PNG) }
         }
-        if (front == null) front = split(bmp, fh).also { save(it, mask, Bitmap.CompressFormat.PNG) }
-        // erst nach dem Erkennen abdunkeln, damit die Kanten des Motivs klar bleiben
         if (shot != null) dim(bmp, .22f)
-        val f = front!!.takeIf { it.width == FW && key != "Tiefschwarz" }
-        return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h, f, shot == null)
+        val f = front?.takeIf { it.width == FW && key != "Tiefschwarz" }
+        return Wall(bmp.asImageBitmap(), blur(Bitmap.createScaledBitmap(bmp, max(1, w / 8), max(1, h / 8), true)), w, h, f, shot == null, front != null)
     }
 
     /** Das Motiv eines Fotos als Maske mit weicher Kante. Ohne klare Trennung ein Bild mit nur einem Punkt. */

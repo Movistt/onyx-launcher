@@ -674,7 +674,8 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         UpdateCard(ui)
         Head("Hintergrund")
-        var page by remember { mutableStateOf<Int?>(null) }
+        // Haben Seiten eigene Bilder, ist die sichtbare vorgewählt. Sonst überschreibt ein Tipp versehentlich alle
+        var page by remember { mutableStateOf(if (store.pageWalls.isEmpty()) null else ui.page) }
         if (store.pages > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 14.dp), Arrangement.spacedBy(8.dp)) {
             for (p in listOf(null) + (0 until store.pages)) Button(if (p == null) "Alle Seiten" else "Seite ${p + 1}", page == p, Modifier.semantics { selected = page == p }) { page = p }
         } else T("Ab zwei Seiten kann jede Seite einen eigenen Hintergrund haben.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 14.dp), color = Mute, lines = 2, system = true)
@@ -691,6 +692,11 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
                     }
                 }
             }
+        }
+        if (store.photos.isNotEmpty()) {
+            T("Deine Fotos", 15.dp, Modifier.padding(start = 22.dp, end = 22.dp, top = 20.dp), w = 500, system = true)
+            T("Tippen zum Verwenden, halten zum Löschen", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, top = 2.dp, bottom = 10.dp), color = Soft, system = true)
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 22.dp), Arrangement.spacedBy(12.dp)) { for (f in store.photos) key(f) { PhotoTile(ui, f, page) } }
         }
         Spacer(Modifier.height(10.dp))
         Line("mountains", "Uhr hinter dem Motiv", "Berge oder Palmen stehen vor der Glas-Uhr, wenn es zum Bild passt", end = { Switch(store.depth) }) { store.changeDepth(!store.depth) }
@@ -712,6 +718,18 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
         Head("Über Onyx")
         T("Symbole: Phosphor Icons (MIT). Logos: Simple Icons (CC0). Schrift: Inter (SIL OFL). Wetter: Open-Meteo.com (CC BY 4.0). Markenlogos gehören ihren Inhabern.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 30.dp), color = Soft, lines = 6, system = true)
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PhotoTile(ui: Ui, file: String, page: Int?) {
+    val store = ui.store
+    val name = store.photoName(file)
+    val on = store.wallNameAt(page) == name && (page != null || store.pageWalls.isEmpty())
+    val pic by produceState<ImageBitmap?>(null, file) { value = withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(java.io.File(store.ctx.filesDir, file).path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 })?.asImageBitmap() } }
+    Box(Modifier.size(72.dp, 130.dp).clip(RoundedCornerShape(18.dp)).background(Color(0x14FFFFFF)).border(if (on) 1.5.dp else 1.dp, if (on) Ice else Hair, RoundedCornerShape(18.dp))
+        .combinedClickable(role = Role.Button, onLongClickLabel = "Foto löschen", onLongClick = { ui.buzz(); if (store.photoUsed(file)) ui.toast = "Dieses Foto ist gerade ein Hintergrund" else { store.deletePhoto(file); ui.toast = "Foto gelöscht" } }) { store.changeWall(name, page) }
+        .semantics { contentDescription = "Eigenes Foto"; selected = on }) { pic?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
 }
 
 @Composable
