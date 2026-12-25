@@ -137,7 +137,8 @@ fun HomeScreen(ui: Ui) {
         val geo = remember(W, H, top, bottom, store.showNames) { Geo(W, H, top, bottom, density.density, store.showNames) }
         SideEffect { ui.geo = geo }
         LaunchedEffect(W, H) { store.screen(W.toInt(), H.toInt()) }
-        val blur by animateFloatAsState(if (ui.over != null && ui.over !is Over.Resize) 1f else 0f, tween(260), label = "blur")
+        // Als Zustand weitergereicht und erst beim Zeichnen gelesen, sonst baut sich der Start in jedem Bild der Animation neu auf
+        val blur = animateFloatAsState(if (ui.over != null && ui.over !is Over.Resize) 1f else 0f, tween(260), label = "blur")
         val px = { v: Float -> with(density) { v.toDp() } }
 
         fun rain(row: Int, col: Int): Pair<Float, Float> {
@@ -151,7 +152,7 @@ fun HomeScreen(ui: Ui) {
         // ---------- Startbildschirm
         Box(
             Modifier.fillMaxSize()
-                .graphicsLayer { val b = max(blur * 20f, ui.fog.value * 14f) * geo.dp; renderEffect = if (b > 1f) BlurEffect(b, b, TileMode.Clamp) else null }
+                .graphicsLayer { val b = max(blur.value * 20f, ui.fog.value * 14f) * geo.dp; renderEffect = if (b > 1f) BlurEffect(b, b, TileMode.Clamp) else null }
                 .homeGestures(ui, geo)
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -207,7 +208,8 @@ fun HomeScreen(ui: Ui) {
             }
             EdgePaging(ui, geo)
         }
-        if (blur > .01f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = blur }.background(Color(0x6B000000)))
+        val dim by remember { derivedStateOf { blur.value > .01f } }
+        if (dim) Box(Modifier.fillMaxSize().graphicsLayer { alpha = blur.value }.background(Color(0x6B000000)))
         ui.over?.let { Overlay(ui, geo, it) }
         ui.toast?.let { t ->
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.dotsY + 8 * geo.dp)).background(Panel, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
@@ -247,7 +249,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val type = Own.valueOf(i.key)
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), if (store.depth) Offset(r.left, r.top) else null, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }
@@ -280,7 +282,7 @@ private fun DockGlass(ui: Ui, geo: Geo, pos: () -> Float) {
     val b = ui.store.wallAt(left + 1)
     val spot = Offset(geo.dockX, geo.dockY)
     @Composable fun pane(w: Wall?, fade: () -> Float) = Box(Modifier.offset { IntOffset(spot.x.roundToInt(), spot.y.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, with(d) { geo.dockH.toDp() })
-        .graphicsLayer { alpha = fade() }.glass(roundPath(r), Color(0x26FFFFFF), Color(0x4D101216), w, r) { spot })
+        .graphicsLayer { alpha = fade() }.glass(roundPath(r), Color(0x52343840), Color(0x5C202329), w, r) { spot })
     pane(a) { 1f }
     if (b != null && b !== a) pane(b) { (pos() - left).coerceIn(0f, 1f) }
     // Suche für die Sprachausgabe, alle anderen wischen nach oben

@@ -86,20 +86,26 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
  * Glas: ab Android 13 als Linse (siehe Lens), wenn radius angegeben ist. Sonst ein unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf und eine Haarlinie mit 9 % Weiß.
  * at liefert die Position auf dem Bildschirm. Sie wird erst beim Zeichnen gelesen, damit Wischen nichts neu aufbaut.
  */
-fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, radius: Float = -1f, at: (() -> Offset)? = null): Modifier = drawWithCache {
-    val shape = path(size.width, size.height)
-    if (android.os.Build.VERSION.SDK_INT >= 33 && wall != null && at != null && radius >= 0) {
-        val lens = Lens.round(wall, size.width, size.height, radius, density, top.toArgb(), low.toArgb())
-        val round = shape.asAndroidPath()
-        return@drawWithCache onDrawBehind { lens.move(at()); drawContext.canvas.nativeCanvas.drawPath(round, lens.paint) }
+@Composable
+fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, radius: Float = -1f, at: (() -> Offset)? = null): Modifier {
+    val spot by rememberUpdatedState(at)
+    // Gemerkt, damit ein Neuaufbau des Bildschirms nicht jedes Mal alle Glasflächen neu erstellt
+    return then(remember(if (radius >= 0) null else path, top, low, wall, radius, at == null) { pane(path, top, low, wall, radius) { spot } })
+}
+
+private fun pane(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall?, radius: Float, spot: () -> (() -> Offset)?) = Modifier.drawWithCache {
+    if (android.os.Build.VERSION.SDK_INT >= 33 && wall != null && spot() != null && radius >= 0) {
+        val lens = Lens(wall, size.width, size.height, radius, density, top.toArgb(), low.toArgb())
+        return@drawWithCache onDrawBehind { lens.draw(drawContext.canvas.nativeCanvas, spot()?.invoke() ?: Offset.Zero) }
     }
+    val shape = path(size.width, size.height)
     val fill = Brush.linearGradient(0f to top, .66f to low, start = Offset(size.width * .25f, 0f), end = Offset(size.width * .75f, size.height))
-    val paint = if (wall != null && at != null) android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG) else null
+    val paint = if (wall != null && spot() != null) android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG) else null
     val shader = if (paint != null) BitmapShader(wall!!.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) else null
     val m = Matrix()
     onDrawBehind {
         if (paint != null && shader != null) {
-            val o = at!!()
+            val o = spot()?.invoke() ?: Offset.Zero
             m.setScale(wall!!.w / wall.blur.width.toFloat(), wall.h / wall.blur.height.toFloat())
             m.postTranslate(-o.x, -o.y)
             shader.setLocalMatrix(m)

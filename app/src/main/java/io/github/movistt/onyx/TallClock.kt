@@ -1,47 +1,64 @@
 package io.github.movistt.onyx
 
-import android.graphics.BitmapShader
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
-import android.graphics.LinearGradient
+import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
-import android.graphics.Shader
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.stream.IntStream
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Oberkante der Ziffern, darüber steht das Datum. */
 const val TALL_TOP = .108f
 
 /**
- * Hohe, runde Ziffern als ein einziger Umriss, damit sie sich mit Glas füllen lassen.
- * Jede Ziffer ist eine Mittellinie mit überall gleicher Strichstärke und runden Enden, also gezeichnet und nicht gestreckt.
+ * Hohe, runde Ziffern als Mittellinien mit überall gleicher Strichstärke und runden Enden, also gezeichnet und nicht gestreckt.
+ * dots sind die Punkte des Doppelpunkts als x, y.
  */
-private fun tallClock(text: String, w: Float, h: Float): Path {
+private class Strokes(val lines: List<Path>, val width: Float, val dots: List<Offset>, val dot: Float, val bottom: Float)
+
+private fun strokes(text: String, w: Float, h: Float): Strokes {
     val top = w * TALL_TOP
     val colon = w * .062f
     val gap = w * .026f
     val dw = (w * .97f - colon - gap * 4) / 4
     val s = dw * .33f
-    val high = minOf(h - top, dw * 3.65f)
-    val line = Path()
-    val dots = Path()
+    val high = min(h - top, dw * 3.65f)
+    val lines = mutableListOf<Path>()
+    val dots = mutableListOf<Offset>()
     var x = w * .015f
     for (ch in text) {
-        if (ch == ':') {
-            for (y in listOf(.35f, .65f)) dots.addCircle(x + colon / 2, top + high * y, colon / 2, Path.Direction.CW)
-            x += colon + gap
-        } else { digit(line, ch, x + s / 2, top + s / 2, x + dw - s / 2, top + high - s / 2); x += dw + gap }
+        if (ch == ':') { for (y in listOf(.35f, .65f)) dots += Offset(x + colon / 2, top + high * y); x += colon + gap }
+        else { lines += Path().also { digit(it, ch, x + s / 2, top + s / 2, x + dw - s / 2, top + high - s / 2) }; x += dw + gap }
     }
-    val out = Path()
-    Paint().apply { style = Paint.Style.STROKE; strokeWidth = s; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }.getFillPath(line, out)
-    out.op(dots, Path.Op.UNION)
-    return out
+    return Strokes(lines, s, dots, colon / 2, top + high)
 }
 
 private fun digit(p: Path, ch: Char, l: Float, t: Float, r: Float, b: Float) {
@@ -69,55 +86,207 @@ private fun digit(p: Path, ch: Char, l: Float, t: Float, r: Float, b: Float) {
     }
 }
 
-/** Liquid Glass: weicher Hintergrund, 55 bis 38 % Weiß, feine Lichtkante oben und ein weicher Schatten außen. */
-/** rest ist der Platz der Uhr auf dem Bildschirm. Passt das Motiv dort, steht es vor den Ziffern. */
-fun Modifier.liquidClock(time: String, wall: Wall?, rest: Offset?, at: (() -> Offset)?): Modifier = drawWithCache {
-    val shape = tallClock(time, size.width, size.height)
-    val w = size.width
-    val h = size.height
+/** Die fertig gerechnete Uhr. x und y sind ihr Versatz zum Widget, cut ist dieselbe Uhr mit dem Motiv davor. */
+class ClockPic(val glass: Bitmap, val cut: Bitmap?, val x: Float, val y: Float)
+
+/**
+ * Rechnet die Glas-Uhr einmal Bildpunkt für Bildpunkt aus. Weil der Abstand zur Mittellinie genau bekannt ist, sind Rand und
+ * Lichtkante ohne Stufen. Danach wird nur noch ein Bild gezeichnet, das kostet beim Wischen und bei Animationen nichts.
+ */
+fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: Float, depth: Boolean): ClockPic {
+    val k = strokes(time, w, h)
     val y0 = w * TALL_TOP
-    val aa = Paint.ANTI_ALIAS_FLAG
-    val back = if (wall != null && at != null) Paint(aa or Paint.FILTER_BITMAP_FLAG) else null
-    val shader = if (back != null) BitmapShader(wall!!.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) else null
-    val lens = if (android.os.Build.VERSION.SDK_INT >= 33 && wall != null && at != null) Lens.shape(wall, shape, w, h, density, 0x70FFFFFF, 0x4DFFFFFF) else null
-    val m = Matrix()
-    val front = wall?.front?.takeIf { rest != null && at != null && wall.covers(rest.x, rest.y + y0, rest.x + w, rest.y + h) }
-    val cut = Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt(); xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
-    fun fade(top: Int, mid: Int, low: Int) = LinearGradient(0f, y0, w * .12f, h, intArrayOf(top, mid, low), floatArrayOf(0f, .5f, 1f), Shader.TileMode.CLAMP)
-    val shade = Paint(aa).apply { color = 0x52000000; maskFilter = BlurMaskFilter(11 * density, BlurMaskFilter.Blur.OUTER) }
-    val veil = Paint(aa).apply { this.shader = fade(0x8CFFFFFF.toInt(), 0x6BFFFFFF, 0x61FFFFFF) }
-    // Schimmer nach innen, dann die haarfeine Kante. Beide laufen nach unten aus, damit kein Rahmen entsteht.
-    val sheen = Paint(aa).apply { style = Paint.Style.STROKE; strokeWidth = 7 * density; maskFilter = BlurMaskFilter(4 * density, BlurMaskFilter.Blur.NORMAL); this.shader = fade(0x4DFFFFFF, 0x1FFFFFFF, 0x14FFFFFF) }
-    val rim = Paint(aa).apply { style = Paint.Style.STROKE; strokeWidth = 1.8f * density; this.shader = fade(0xE6FFFFFF.toInt(), 0x4DFFFFFF, 0x24FFFFFF) }
-    onDrawBehind {
+    val pad = ceil(30 * dp).toInt()
+    val ox = -pad
+    val oy = floor(y0).toInt() - pad
+    val bw = ceil(w).toInt() + 2 * pad
+    val bh = ceil(k.bottom).toInt() + pad - oy
+
+    // ---------- Abstand zum Rand (innen positiv) und Richtung nach außen
+    val d = FloatArray(bw * bh) { -9f }
+    val nx = FloatArray(bw * bh)
+    val ny = FloatArray(bw * bh)
+    val r = k.width / 2
+    fun segment(ax: Float, ay: Float, bx: Float, by: Float, r: Float) {
+        val reach = r + 1
+        val ux = bx - ax
+        val uy = by - ay
+        val len = ux * ux + uy * uy
+        for (y in max(0, floor(min(ay, by) - reach).toInt())..min(bh - 1, ceil(max(ay, by) + reach).toInt())) for (x in max(0, floor(min(ax, bx) - reach).toInt())..min(bw - 1, ceil(max(ax, bx) + reach).toInt())) {
+            val px = x + .5f - ax
+            val py = y + .5f - ay
+            val t = if (len > 0) ((px * ux + py * uy) / len).coerceIn(0f, 1f) else 0f
+            val vx = px - ux * t
+            val vy = py - uy * t
+            val q = vx * vx + vy * vy
+            val i = y * bw + x
+            val room = r - d[i]
+            if (q < room * room) { val l = sqrt(q); d[i] = r - l; if (l > 1e-3f) { nx[i] = vx / l; ny[i] = vy / l } else { nx[i] = 0f; ny[i] = 0f } }
+        }
+    }
+    // Die Ziffern berühren sich nicht, deshalb können alle vier gleichzeitig gerechnet werden
+    k.lines.parallelStream().forEach { line ->
+        val m = PathMeasure(line, false)
+        val a = FloatArray(2)
+        val b = FloatArray(2)
+        do {
+            val n = max(1, ceil(m.length / 4).toInt())
+            if (!m.getPosTan(0f, a, null)) continue
+            for (i in 1..n) { m.getPosTan(m.length * i / n, b, null); segment(a[0] - ox, a[1] - oy, b[0] - ox, b[1] - oy, r); a[0] = b[0]; a[1] = b[1] }
+        } while (m.nextContour())
+    }
+    for (o in k.dots) segment(o.x - ox, o.y - oy, o.x - ox, o.y - oy, k.dot)
+
+    // ---------- Wölbung: am Rand steil, in der Mitte flach. Wo Striche zusammenlaufen, wird sie geglättet, sonst sieht man Knicke.
+    // Sie ist weich, deshalb reicht dafür ein Drittel der Auflösung
+    val lw = bw / 3 + 2
+    val lh = bh / 3 + 2
+    val inside = FloatArray(lw * lh)
+    val gx = FloatArray(lw * lh)
+    val gy = FloatArray(lw * lh)
+    val slope = FloatArray(lw * lh)
+    for (y in 0 until bh / 3) for (x in 0 until bw / 3) {
+        val i = (y * 3 + 1) * bw + x * 3 + 1
+        if (d[i] > -.5f) { val t = 1 - (d[i] / r).coerceIn(0f, 1f); val o = y * lw + x; inside[o] = 1f; slope[o] = t; gx[o] = nx[i] * t; gy[o] = ny[i] * t }
+    }
+    val wide = max(1, (r * .2f / 3).roundToInt())
+    listOf(gx, gy, slope, inside).parallelStream().forEach { a -> repeat(2) { boxBlur(a, lw, lh, wide) } }
+    for (i in inside.indices) if (inside[i] > 1e-3f) { val q = 1 / inside[i]; gx[i] *= q; gy[i] *= q; slope[i] *= q }
+
+    // ---------- Hintergrund hinter der Uhr, leicht verschwommen, und der weiche Schatten
+    val back = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+    Canvas(back).apply {
+        drawColor(0xFF17181C.toInt())
+        if (wall != null) {
+            translate(-spot.x - ox, -spot.y - oy)
+            drawBitmap(wall.sharp.asAndroidBitmap(), 0f, 0f, null)
+            drawBitmap(wall.blur, Matrix().apply { setScale(wall.w / wall.blur.width.toFloat(), wall.h / wall.blur.height.toFloat()) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 185 })
+        }
+    }
+    val bg = IntArray(bw * bh).also { back.getPixels(it, 0, bw, 0, 0, bw, bh) }
+    back.recycle()
+    val pic = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+    Canvas(pic).apply {
+        translate(-ox.toFloat(), 2 * dp - oy)
+        val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x47000000; maskFilter = BlurMaskFilter(9 * dp, BlurMaskFilter.Blur.NORMAL); strokeWidth = k.width; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        for (o in k.dots) drawCircle(o.x, o.y, k.dot, shade)
+        shade.style = Paint.Style.STROKE
+        for (l in k.lines) drawPath(l, shade)
+    }
+    val out = IntArray(bw * bh).also { pic.getPixels(it, 0, bw, 0, 0, bw, bh) }
+
+    fun pick(x: Float, y: Float, shift: Int): Float {
+        val fx = (x - .5f).coerceIn(0f, bw - 1.001f)
+        val fy = (y - .5f).coerceIn(0f, bh - 1.001f)
+        val i = fy.toInt() * bw + fx.toInt()
+        val u = fx - fx.toInt()
+        val v = fy - fy.toInt()
+        fun c(j: Int) = (bg[j] shr shift and 255).toFloat()
+        return ((c(i) * (1 - u) + c(i + 1) * u) * (1 - v) + (c(i + bw) * (1 - u) + c(i + bw + 1) * u) * v) / 255f
+    }
+    IntStream.range(0, bh).parallel().forEach { y ->
+        for (x in 0 until bw) {
+            val i = y * bw + x
+            val cover = (d[i] + .5f).coerceIn(0f, 1f)
+            if (cover <= 0f) continue
+            // Brechung: Am Rand schaut man schräg durch das Glas, die Farben laufen dabei minimal auseinander
+            val lx = ((x - 1) / 3f).coerceIn(0f, lw - 1.001f)
+            val ly = ((y - 1) / 3f).coerceIn(0f, lh - 1.001f)
+            val li = ly.toInt() * lw + lx.toInt()
+            val lu = lx - lx.toInt()
+            val lv = ly - ly.toInt()
+            fun soft(a: FloatArray) = (a[li] * (1 - lu) + a[li + 1] * lu) * (1 - lv) + (a[li + lw] * (1 - lu) + a[li + lw + 1] * lu) * lv
+            val bx = soft(gx)
+            val by = soft(gy)
+            val steep = soft(slope)
+            val s = -r * 1.1f * steep
+            val veil = .34f - .10f * ((y + oy - y0) / (k.bottom - y0)).coerceIn(0f, 1f)
+            val light = nx[i] * -.5f + ny[i] * -.866f
+            val up = max(light, 0f)
+            val down = max(-light, 0f)
+            val e = ((d[i] - .3f * dp) / (1.2f * dp)).coerceIn(0f, 1f)
+            val hair = 1 - e * e * (3 - 2 * e)
+            // Breiter Schimmer aus der Wölbung: Ränder heller als die Mitte, dem Licht zugewandt am hellsten
+            val rise = bx * -.5f + by * -.866f
+            val add = hair * (.10f + .50f * up * up * up + .20f * down * down * down) + steep * steep * .13f + rise * .09f
+            fun tone(f: Float, shift: Int) = ((pick(x + .5f + bx * s * f, y + .5f + by * s * f, shift) * (1 - veil) + veil + add).coerceIn(0f, 1f))
+            val under = (out[i] ushr 24) / 255f * (1 - cover)
+            val alpha = cover + under
+            fun c(v: Float) = (v * cover / alpha * 255 + .5f).toInt()
+            out[i] = ((alpha * 255 + .5f).toInt() shl 24) or (c(tone(.94f, 16)) shl 16) or (c(tone(1f, 8)) shl 8) or c(tone(1.06f, 0))
+        }
+    }
+    pic.setPixels(out, 0, bw, 0, 0, bw, bh)
+    pic.prepareToDraw()
+
+    // ---------- Dasselbe mit dem Motiv davor. Dessen Schablone ist klein, deshalb wird ihre Kante hier glatt nachgezogen
+    val front = wall?.front?.takeIf { depth && wall.covers(spot.x, spot.y + y0, spot.x + w, spot.y + h) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat())
+    val mask = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+    Canvas(mask).drawBitmap(front, Matrix().apply { setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat()); postTranslate(-spot.x - ox, -spot.y - oy) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt() })
+    val px = IntArray(bw * bh).also { mask.getPixels(it, 0, bw, 0, 0, bw, bh) }
+    mask.recycle()
+    val f = soften(FloatArray(px.size) { (px[it] ushr 24) / 255f }, bw, bh)
+    for (i in out.indices) if (f[i] > 0f) {
+        val keep = 1 - ((f[i] - .5f) * 2.2f + .5f).coerceIn(0f, 1f)
+        out[i] = (((out[i] ushr 24) * keep + .5f).toInt() shl 24) or (out[i] and 0xFFFFFF)
+    }
+    return ClockPic(pic, Bitmap.createBitmap(out, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, ox.toFloat(), oy.toFloat())
+}
+
+/** Mittelwert über ein Quadrat, laufend gerechnet und damit unabhängig von der Größe gleich schnell. */
+private fun boxBlur(a: FloatArray, w: Int, h: Int, r: Int) {
+    val b = FloatArray(a.size)
+    val n = 1f / (2 * r + 1)
+    for (y in 0 until h) { val o = y * w; var s = 0f; for (x in 0 until min(r, w)) s += a[o + x]
+        for (x in 0 until w) { if (x + r < w) s += a[o + x + r]; if (x - r - 1 >= 0) s -= a[o + x - r - 1]; b[o + x] = s * n } }
+    val s = FloatArray(w)
+    for (y in 0 until min(r, h)) for (x in 0 until w) s[x] += b[y * w + x]
+    for (y in 0 until h) for (x in 0 until w) { if (y + r < h) s[x] += b[(y + r) * w + x]; if (y - r - 1 >= 0) s[x] -= b[(y - r - 1) * w + x]; a[y * w + x] = s[x] * n }
+}
+
+/** Weicher Mittelwert über fünf Punkte, waagerecht und senkrecht. */
+private fun soften(a: FloatArray, w: Int, h: Int): FloatArray {
+    val b = FloatArray(a.size)
+    for (y in 0 until h) for (x in 0 until w) { val i = y * w; b[i + x] = (a[i + max(0, x - 2)] + 2 * a[i + max(0, x - 1)] + 3 * a[i + x] + 2 * a[i + min(w - 1, x + 1)] + a[i + min(w - 1, x + 2)]) / 9 }
+    for (y in 0 until h) for (x in 0 until w) a[y * w + x] = (b[max(0, y - 2) * w + x] + 2 * b[max(0, y - 1) * w + x] + 3 * b[y * w + x] + 2 * b[min(h - 1, y + 1) * w + x] + b[min(h - 1, y + 2) * w + x]) / 9
+    return a
+}
+
+/** Die letzten Uhren, damit Menü und Ziehen sofort ein Bild haben. */
+private object Baked {
+    private var last = listOf<Pair<List<Any?>, ClockPic>>()
+    @Synchronized fun get(k: List<Any?>) = last.firstOrNull { it.first == k }?.second
+    @Synchronized fun put(k: List<Any?>, p: ClockPic) { last = (listOf(k to p) + last.filter { it.first != k }).take(3) }
+}
+
+/**
+ * Zeichnet die Glas-Uhr. spot ist ihr fester Platz auf dem Bildschirm, at der gerade sichtbare. Beim Wischen läuft das Motiv
+ * mit dem Hintergrund und nicht mit der Uhr. Ohne at gibt es kein Motiv davor.
+ */
+@Composable
+fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?): Modifier {
+    val dp = LocalDensity.current.density
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    // Bis die neue Minute fertig ist, bleibt die alte stehen. Bei neuem Hintergrund oder Platz passt das alte Bild nicht mehr
+    val place = listOf(wall, spot, depth, size)
+    var last by remember { mutableStateOf<Pair<List<Any?>, ClockPic>?>(null) }
+    val pic = last?.takeIf { it.first == place }?.second ?: Baked.get(place + time)
+    LaunchedEffect(place, time) {
+        if (size.width > 0 && size.height > 0 && (wall != null || at == null)) last = place to (Baked.get(place + time) ?: withContext(Dispatchers.Default) { bakeClock(time, wall, spot, size.width.toFloat(), size.height.toFloat(), dp, depth) }.also { Baked.put(place + time, it) })
+    }
+    val cut = remember { Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt(); xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) } }
+    val m = remember { Matrix() }
+    return onSizeChanged { size = it }.drawBehind {
+        val p = pic ?: return@drawBehind
         drawIntoCanvas { cv ->
             val c = cv.nativeCanvas
-            val out = 40 * density
-            if (front != null) c.saveLayer(-out, -out, w + out, h + out, null)
-            c.save()
-            c.translate(0f, 3 * density)
-            c.drawPath(shape, shade)
-            c.restore()
-            if (lens != null) {
-                if (android.os.Build.VERSION.SDK_INT >= 33) { lens.move(at!!()); c.drawPath(shape, lens.paint) }
-            } else {
-            if (back != null && shader != null) {
-                val o = at!!()
-                m.setScale(wall!!.w / wall.blur.width.toFloat(), wall.h / wall.blur.height.toFloat())
-                m.postTranslate(-o.x, -o.y)
-                shader.setLocalMatrix(m)
-                back.shader = shader
-                c.drawPath(shape, back)
-            }
-            c.drawPath(shape, veil)
-            c.save()
-            c.clipPath(shape)
-            c.drawPath(shape, sheen)
-            c.drawPath(shape, rim)
-            c.restore()
-            }
-            if (front != null) {
-                val o = at!!()
+            val o = at?.invoke()
+            val front = wall?.front
+            if (p.cut == null || o == null || front == null) c.drawBitmap(p.glass, p.x, p.y, null)
+            else if (abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f) c.drawBitmap(p.cut, p.x, p.y, null)
+            else {
+                c.saveLayer(p.x, p.y, p.x + p.glass.width, p.y + p.glass.height, null)
+                c.drawBitmap(p.glass, p.x, p.y, null)
                 m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())
                 m.postTranslate(-o.x, -o.y)
                 c.drawBitmap(front, m, cut)

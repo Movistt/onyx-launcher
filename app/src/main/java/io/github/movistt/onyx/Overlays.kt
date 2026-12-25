@@ -6,6 +6,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.draggable
@@ -58,6 +60,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -158,14 +161,17 @@ private fun Sheet(ui: Ui, title: String, full: Boolean = false, close: () -> Uni
 }
 
 @Composable
-private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, look: Modifier = Modifier.background(Color(0xD91C1C21), CircleShape).border(1.dp, Hair, CircleShape), onFocus: () -> Unit = {}, onGo: () -> Unit = {}, onChange: (String) -> Unit) {
+private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, look: Modifier = Modifier.background(Color(0xD91C1C21), CircleShape).border(1.dp, Hair, CircleShape), onTap: () -> Unit = {}, onGo: () -> Unit = {}, onChange: (String) -> Unit) {
     val f = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (focus) { delay(60); f.requestFocus() } }
+    val touch = remember { MutableInteractionSource() }
+    LaunchedEffect(Unit) { touch.interactions.collect { if (it is PressInteraction.Release) onTap() } }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { if (focus) { delay(20); f.requestFocus(); keyboard?.show() } }
     Row(modifier.fillMaxWidth().heightIn(min = 50.dp).then(look).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         if (glyph != null) { Glyph(glyph, 20.dp); Spacer(Modifier.width(10.dp)) }
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) T(hint, 16.dp, color = Soft, system = true)
-            BasicTextField(value, onChange, Modifier.fillMaxWidth().focusRequester(f).onFocusChanged { if (it.isFocused) onFocus() }.semantics { contentDescription = hint }, singleLine = true, cursorBrush = SolidColor(Color.White),
+            BasicTextField(value, onChange, Modifier.fillMaxWidth().focusRequester(f).semantics { contentDescription = hint }, singleLine = true, interactionSource = touch, cursorBrush = SolidColor(Color.White),
                 textStyle = TextStyle(color = Color.White, fontSize = 16.sp, fontFamily = Inter, fontWeight = FontWeight(400)), keyboardOptions = KeyboardOptions(imeAction = action), keyboardActions = KeyboardActions { onGo() })
         }
         if (value.isNotEmpty()) Box(Modifier.size(44.dp).clip(CircleShape).clickable { onChange("") }.semantics { contentDescription = "Leeren" }, Alignment.Center) { Glyph("x", 16.dp, color = Soft) }
@@ -358,7 +364,7 @@ private val SETTINGS = listOf(
 
 /** Glasfläche, die ihre Lage selbst verfolgt. Für alles, was im Menü liegt oder mitscrollt. */
 @Composable
-private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x21FFFFFF), low: Color = Color(0x5714161B)): Modifier {
+private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x80343840), low: Color = Color(0x8024272D)): Modifier {
     var at by remember { mutableStateOf(Offset.Zero) }
     val r = with(LocalDensity.current) { radius.toPx() }
     return onGloballyPositioned { at = it.positionInRoot() }.glass(roundPath(r), top, low, ui.store.wallAt(ui.page), r) { at }
@@ -367,6 +373,7 @@ private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x21FFFFFF), lo
 /** Was das App-Menü gerade zeigt: Würfel, alle Apps oder einen Bereich. */
 private class Part(val title: String, val apps: List<AppInfo>, val area: Area? = null)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Search(ui: Ui) {
     val store = ui.store
@@ -384,15 +391,18 @@ private fun Search(ui: Ui) {
     fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
     fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> ui.launch(x.key, r) } }
     BackHandler(part != null || t.isNotEmpty()) { back() }
+    // Der Platz für die Tastatur wird einmal freigehalten, statt die Liste in jedem Bild ihrer Animation neu auszumessen
+    val keys = with(LocalDensity.current) { WindowInsets.imeAnimationTarget.getBottom(this).toDp() }
+    val scrolled = remember { object : NestedScrollConnection { override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { if (available.y < -1f) focus.clearFocus(); return Offset.Zero } } }
     Scrim(ui)
-    Column(Modifier.fillMaxSize().pullToClose(ui).graphicsLayer { translationY = (1 - a) * 60.dp.toPx(); alpha = a }.statusBarsPadding().imePadding()) {
-        Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), focus = false, action = ImeAction.Go, look = Modifier.pane(ui, 25.dp, Color(0x29FFFFFF), Color(0x1FFFFFFF)),
-            onFocus = { if (part == null) part = Part("Alle Apps", all) }, onGo = ::go) { q = it }
+    Column(Modifier.fillMaxSize().nestedScroll(scrolled).pullToClose(ui).graphicsLayer { translationY = (1 - a) * 60.dp.toPx(); alpha = a }.statusBarsPadding()) {
+        Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), action = ImeAction.Go, look = Modifier.pane(ui, 25.dp, Color(0x80454952), Color(0x803A3E46)),
+            onTap = { if (part == null) part = Part("Alle Apps", all) }, onGo = ::go) { q = it }
         val open = part
-        if (open == null && t.isEmpty()) Cubes(ui, tiles) { focus.clearFocus(); part = it }
+        if (open == null && t.isEmpty()) Cubes(ui, tiles, keys) { focus.clearFocus(); part = it }
         else key(open) {
             val b by appear(220)
-            LazyColumn(Modifier.weight(1f, fill = false).padding(start = 16.dp, end = 16.dp, bottom = 16.dp).graphicsLayer { alpha = b; scaleX = .96f + .04f * b; scaleY = scaleX; transformOrigin = TransformOrigin(.5f, 0f) }
+            LazyColumn(Modifier.weight(1f, fill = false).padding(start = 16.dp, end = 16.dp, bottom = 16.dp + keys).graphicsLayer { alpha = b; scaleX = .96f + .04f * b; scaleY = scaleX; transformOrigin = TransformOrigin(.5f, 0f) }
                 .pane(ui, 30.dp).clip(RoundedCornerShape(30.dp)), contentPadding = PaddingValues(vertical = 8.dp)) {
                 if (t.isEmpty() && open != null) {
                     item {
@@ -416,8 +426,8 @@ private fun Search(ui: Ui) {
 
 /** Die Bereiche als Glas-Würfel: drei große Apps, unten rechts vier kleine. Die kleinen öffnen die ganze Liste. */
 @Composable
-private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, open: (Part) -> Unit) {
-    LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, keys: Dp, open: (Part) -> Unit) {
+    LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp + keys), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         items(tiles, key = { it.title }) { p ->
             // In der Vorschau stehen die am meisten benutzten vorn, in der Liste gilt das Alphabet
             val l = remember(p) { if (p.title == "Oft benutzt") p.apps else p.apps.sortedByDescending { ui.store.uses(it) } }
@@ -484,20 +494,39 @@ private fun HiddenApps(ui: Ui) = Sheet(ui, "Ausgeblendete Apps", true) {
     }
 }
 
+/** Eine App mit ihren Widgets. */
+private class Source(val pkg: String, val name: String, val list: List<Pair<String, AppWidgetProviderInfo>>)
+
+/** Kopfzeile einer App. Ein Tipp klappt ihre Widgets auf oder zu. */
+@Composable
+private fun Fold(ui: Ui, pkg: String, name: String, count: Int, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val turn by animateFloatAsState(if (open) 180f else 0f, tween(220), label = "pfeil")
+    val app = remember(pkg, ui.store.apps) { ui.store.apps.firstOrNull { it.pkg == pkg } }
+    Row(modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { stateDescription = if (open) "Aufgeklappt" else "Zugeklappt" }.padding(horizontal = 22.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(38.dp), Alignment.Center) { if (app != null) IconTile(ui.store, app, ui.store.glyphOf(app), 38.dp) else Glyph("puzzle-piece", 28.dp, color = Soft) }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) { T(name, 16.dp, w = 500, system = true); T(if (count == 1) "1 Widget" else "$count Widgets", 13.dp, color = Soft, system = true) }
+        Glyph("caret-down", 20.dp, Modifier.graphicsLayer { rotationZ = turn }, Soft)
+    }
+}
+
 @Composable
 private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
     val store = ui.store
     val pm = store.ctx.packageManager
-    val foreign by produceState(emptyList<Triple<String, String, AppWidgetProviderInfo>>()) {
+    val sources by produceState<List<Source>?>(null) {
         value = withContext(Dispatchers.IO) {
-            store.launcher.profiles.flatMap { store.widgets.getInstalledProvidersForProfile(it) }.filter { it.widgetCategory and AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN != 0 }
-                .map { i -> Triple(runCatching { pm.getApplicationLabel(pm.getApplicationInfo(i.provider.packageName, 0)).toString() }.getOrDefault(i.provider.packageName), i.loadLabel(pm), i) }.sortedBy { norm(it.first + it.second) }
+            store.launcher.profiles.flatMap { store.widgets.getInstalledProvidersForProfile(it) }.filter { it.widgetCategory and AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN != 0 }.groupBy { it.provider.packageName }
+                .map { (pkg, l) -> Source(pkg, store.apps.firstOrNull { it.pkg == pkg }?.let { store.nameOf(it) } ?: runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg), l.map { it.loadLabel(pm) to it }.sortedBy { norm(it.first) }) }.sortedBy { norm(it.name) }
         }
     }
+    var open by remember { mutableStateOf(emptySet<String>()) }
+    fun flip(k: String) { open = if (k in open) open - k else open + k }
+    val me = store.ctx.packageName
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { Head("Von Onyx") }
+        item(key = me) { Fold(ui, me, "Onyx", Own.entries.size, me in open, Modifier) { flip(me) } }
         val rows = Own.entries.filter { it.wide }.map { listOf(it) } + listOf(listOf(Own.SKY)) + Own.entries.filter { !it.wide && it != Own.SKY }.chunked(2)
-        items(rows) { row ->
+        if (me in open) items(rows, key = { it[0].name }) { row ->
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp)) {
                 val full = maxWidth
                 val half = (full - 16.dp) / 2
@@ -508,7 +537,7 @@ private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
                         val d = LocalDensity.current
                         fun add() { ui.over = null; ui.go(store.addWidget(ui.page, Kind.OWN, t.w, t.h, t.name)); ui.toast = "Widget hinzugefügt" }
                         Column(Modifier.width(w), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), null, null, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
+                            Box(Modifier.size(w, high).then(if (t == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), null, Offset.Zero, false, null) else if (t.bare) Modifier else Modifier.glass(roundPath(with(d) { 24.dp.toPx() }), Color(0xFF212228), Color(0xFF18181C)))) {
                                 OwnWidget(store, t, w, high, 24.dp)
                                 Box(Modifier.matchParentSize().clip(RoundedCornerShape(24.dp)).clickable { add() }.semantics { contentDescription = "${t.label} hinzufügen" })
                             }
@@ -518,19 +547,22 @@ private fun WidgetSheet(ui: Ui) = Sheet(ui, "Widget hinzufügen", true) {
                 }
             }
         }
-        item { Head("Von deinen Apps") }
-        if (foreign.isEmpty()) item { T("Keine gefunden", 15.dp, Modifier.padding(22.dp), color = Soft, system = true) }
-        items(foreign) { (app, name, i) ->
-            val (w, h) = remember(i) { ui.act.cells(i) }
-            val pic by produceState<ImageBitmap?>(null, i) { value = withContext(Dispatchers.IO) { runCatching { (i.loadPreviewImage(store.ctx, 240) ?: i.loadIcon(store.ctx, 240))?.let { p ->
-                val k = 220f / maxOf(1, p.intrinsicWidth, p.intrinsicHeight)
-                val b = android.graphics.Bitmap.createBitmap(maxOf(1, (p.intrinsicWidth * k).toInt()), maxOf(1, (p.intrinsicHeight * k).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
-                p.setBounds(0, 0, b.width, b.height); p.draw(android.graphics.Canvas(b)); b.asImageBitmap()
-            } }.getOrNull() } }
-            Row(Modifier.fillMaxWidth().clickable { ui.over = null; ui.act.addForeign(i, ui.page) }.padding(horizontal = 22.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(84.dp, 64.dp).background(Color(0x14FFFFFF), RoundedCornerShape(16.dp)).padding(6.dp), Alignment.Center) { pic?.let { Image(it, null, contentScale = ContentScale.Fit) } }
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) { T(name, 15.dp, w = 500, lines = 2, system = true); T("$app · $w × $h", 13.dp, color = Soft, system = true) }
+        val all = sources
+        if (all == null || all.isEmpty()) item { T(if (all == null) "Widgets deiner Apps werden geladen …" else "Deine Apps haben keine Widgets", 15.dp, Modifier.padding(22.dp), color = Soft, system = true) }
+        all?.forEach { g ->
+            item(key = g.pkg) { Fold(ui, g.pkg, g.name, g.list.size, g.pkg in open, Modifier) { flip(g.pkg) } }
+            if (g.pkg in open) items(g.list, key = { it.second.provider.flattenToString() + it.second.profile.hashCode() }) { (name, i) ->
+                val (w, h) = remember(i) { ui.act.cells(i) }
+                val pic by produceState<ImageBitmap?>(null, i) { value = withContext(Dispatchers.IO) { runCatching { (i.loadPreviewImage(store.ctx, 240) ?: i.loadIcon(store.ctx, 240))?.let { p ->
+                    val k = 220f / maxOf(1, p.intrinsicWidth, p.intrinsicHeight)
+                    val b = android.graphics.Bitmap.createBitmap(maxOf(1, (p.intrinsicWidth * k).toInt()), maxOf(1, (p.intrinsicHeight * k).toInt()), android.graphics.Bitmap.Config.ARGB_8888)
+                    p.setBounds(0, 0, b.width, b.height); p.draw(android.graphics.Canvas(b)); b.asImageBitmap()
+                } }.getOrNull() } }
+                Row(Modifier.fillMaxWidth().clickable { ui.over = null; ui.act.addForeign(i, ui.page) }.padding(horizontal = 22.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(84.dp, 64.dp).background(Color(0x14FFFFFF), RoundedCornerShape(16.dp)).padding(6.dp), Alignment.Center) { pic?.let { Image(it, null, contentScale = ContentScale.Fit) } }
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) { T(name, 15.dp, w = 500, lines = 2, system = true); T("$w × $h Felder", 13.dp, color = Soft, system = true) }
+                }
             }
         }
     }
