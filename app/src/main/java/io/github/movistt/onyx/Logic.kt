@@ -5,20 +5,97 @@ import java.text.NumberFormat
 import java.util.Locale
 
 /** Kleinbuchstaben ohne Akzente, damit „cafe“ auch „Café“ findet. */
-fun norm(s: String): String =
-    Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+fun norm(s: String): String = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(MARKS, "")
+private val MARKS = Regex("\\p{M}+")
 
-/** 0 = beginnt damit, 1 = ein Wort beginnt damit, 2 = kommt vor, null = kein Treffer. */
-fun rank(label: String, query: String): Int? {
-    val l = norm(label)
-    val q = norm(query)
-    return when {
-        l.startsWith(q) -> 0
-        l.split(' ', '-', '.').any { it.startsWith(q) } -> 1
-        q in l -> 2
-        else -> null
+/** Für die Suche zählt „ue“ wie „ü“ und „ß“ wie „ss“, auf beiden Seiten gleich. */
+fun plain(s: String): String = norm(s).replace("ß", "ss").replace("ae", "a").replace("oe", "o").replace("ue", "u")
+
+private val GAP = Regex("(?<=\\p{Ll})(?=\\p{Lu})|[^\\p{L}\\p{N}]+")
+private val NOT = Regex("[^\\p{L}\\p{N}]+")
+
+/** Ein Name, vorbereitet für die Suche. [tags] sind Begriffe, unter denen man ihn auch finden soll, zum Beispiel „Musik“. */
+class Term(name: String, tags: Collection<String> = emptyList()) {
+    // „YouTube Music“ besteht aus You, Tube und Music
+    private val words = name.split(GAP).map { plain(it) }.filter { it.isNotEmpty() }
+    private val whole = words.joinToString("")
+    private val short = if (words.size > 1) words.joinToString("") { it.take(1) } else ""
+    private val tags = tags.map { plain(it).replace(NOT, "") }
+
+    /** 0 = beginnt damit, 1 = ein Wort beginnt damit, 2 = Abkürzung oder mehrere Wortanfänge, 3 = kommt vor, 4 = Begriff, 5 = Tippfehler, null = kein Treffer. */
+    fun score(query: String): Int? {
+        val parts = plain(query).split(NOT).filter { it.isNotEmpty() }
+        val q = parts.joinToString("")
+        return when {
+            q.isEmpty() -> null
+            whole.startsWith(q) -> 0
+            words.any { it.startsWith(q) } -> 1
+            parts.size > 1 && parts.all { p -> words.any { it.startsWith(p) } } || q.length > 1 && short.startsWith(q) -> 2
+            q.length > 1 && q in whole -> 3
+            q.length > 2 && tags.any { it.startsWith(q) } -> 4
+            q.length > 3 && (words + whole).any { (q.length > 4 || it[0] == q[0]) && typos(q, it) <= (if (q.length > 7) 2 else 1) } -> 5
+            else -> null
+        }
     }
 }
+
+/** So viele Tippfehler trennen [q] vom Anfang von [word]: falsche, fehlende, doppelte oder vertauschte Buchstaben. */
+fun typos(q: String, word: String): Int {
+    var two = IntArray(0)
+    var one = IntArray(word.length + 1) { it }
+    for (i in 1..q.length) {
+        val row = IntArray(word.length + 1)
+        row[0] = i
+        for (j in 1..word.length) {
+            row[j] = minOf(one[j] + 1, row[j - 1] + 1, one[j - 1] + if (q[i - 1] == word[j - 1]) 0 else 1)
+            if (i > 1 && j > 1 && q[i - 1] == word[j - 2] && q[i - 2] == word[j - 1]) row[j] = minOf(row[j], two[j - 2] + 1)
+        }
+        two = one
+        one = row
+    }
+    return one.min()
+}
+
+/** Wonach man sucht, wenn einem der Name nicht einfällt. Rechts stehen Teile von Paketen oder Namen. */
+private val TAGS = listOf(
+    "musik lieder songs playlist podcasts hören" to "spotify soundcloud deezer tidal youtube.music android.music amazon.mp3 audible shazam",
+    "videos filme serien fernsehen streaming" to "youtube netflix disney amazon.avod twitch crunchyroll videolan joyn rtli zattoo waipu dazn mediathek",
+    "nachrichten messenger chats sms schreiben" to "whatsapp telegram messaging messenger securesms threema discord viber facebook.orca snapchat",
+    "telefon anrufen wählen" to "dialer telefon",
+    "fotos bilder galerie album" to "photos gallery galerie fotos",
+    "kamera fotografieren aufnehmen selfie" to "camera kamera",
+    "browser internet surfen webseiten" to "chrome firefox browser duckduckgo emmx",
+    "karten navigation navi route wegbeschreibung" to "apps.maps waze osmand komoot",
+    "zug fahrplan tickets bahn reisen" to "hafas bahn flixbus",
+    "taxi fahrt" to "ubercab lyft mtakso freenow",
+    "email post postfach" to "android.gm outlook mail",
+    "shopping bestellen kaufen" to "amazon.mshop ebay zalando etsy aliexpress temu zzkko ikea kleinanzeigen",
+    "supermarkt prospekt angebote lebensmittel" to "lidl aldi rewe edeka kaufland penny netto",
+    "essen lieferdienst hunger" to "lieferando ubercab.eats mcdonald burgerking wolt starbucks",
+    "paket sendung lieferung" to "dhl hermes dpd",
+    "bank konto bezahlen überweisung" to "paypal klarna revolut number26 bank sparkasse finanz wallet transferwise",
+    "wecker alarm timer stoppuhr uhr" to "deskclock clock uhr",
+    "termine kalender" to "calendar kalender",
+    "notizen merken einkaufsliste" to "android.keep notion obsidian evernote notes notiz",
+    "taschenrechner rechnen" to "calculator rechner",
+    "wetter regen temperatur" to "weather wetter",
+    "übersetzer sprachen" to "translate deepl ubersetz",
+    "künstliche intelligenz chatbot assistent" to "chatgpt claude gemini perplexity apps.bard copilot",
+    "dateien downloads cloud" to "documentsui nbu.files dateien dropbox apps.docs nextcloud",
+    "passwörter" to "bitwarden 1password keepass lastpass",
+    "sport laufen training" to "strava fitbit fitness komoot nike.ntc",
+    "installieren playstore appstore" to "android.vending",
+    "zocken gaming" to "steam roblox epicgames minecraft supercell xbox psxandroid nintendo chess",
+).map { (words, at) -> words.split(' ') to at.split(' ') }
+
+/** Alle Begriffe, die zu einer App passen. */
+fun tagsOf(pkg: String, label: String): List<String> { val at = pkg.lowercase() + " " + plain(label); return TAGS.filter { (_, l) -> l.any { it in at } }.flatMap { it.first } }
+
+/**
+ * Wie deckend das Motiv vor der Uhr beim Wischen bleibt. far ist der Weg zur Nachbarseite von 0 bis 1. Es blendet später aus als sein
+ * Hintergrund: erst wenn die Uhr fast aus dem Bild ist, sonst schiene sie durch.
+ */
+fun hold(far: Float): Float { val t = ((far - .6f) / .35f).coerceIn(0f, 1f); return 1 - t * t * (3 - 2 * t) }
 
 /** Ist Version a neuer als b? „1.10.0“ ist neuer als „1.9“. */
 fun newer(a: String, b: String): Boolean {

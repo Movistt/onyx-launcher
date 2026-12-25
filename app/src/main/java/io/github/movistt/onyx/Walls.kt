@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import kotlin.math.abs
@@ -30,6 +31,23 @@ class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mas
             if (y < (t + (b - t) * .45f) / h * ch) { up++; if (on) upHit++ }
         }
         return all > 0 && up > 0 && clockFits(hit / all.toFloat(), upHit / up.toFloat(), own)
+    }
+}
+
+/** Das Motiv eines Hintergrunds, einzeln gezeichnet. Von top bis low läuft es weich aus, damit unten nichts vor der Leiste steht. */
+class Front(private val wall: Wall, top: Float, low: Float) {
+    private val mask = wall.front!!
+    private val size = wall.w / mask.width.toFloat()
+    private val high = wall.h / mask.height.toFloat()
+    // Die Schablone ist klein und wird vergrößert, das Bild darin darf dabei nicht mitwachsen
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        shader = ComposeShader(BitmapShader(wall.sharp.asAndroidBitmap(), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP), LinearGradient(0f, top, 0f, maxOf(low, top + 1), 0xFF000000.toInt(), 0, Shader.TileMode.CLAMP), PorterDuff.Mode.DST_IN)
+            .apply { setLocalMatrix(Matrix().apply { setScale(1 / size, 1 / high) }) }
+    }
+    fun draw(c: Canvas, alpha: Float) {
+        if (alpha <= 0f) return
+        paint.alpha = (alpha * 255).toInt()
+        c.save(); c.scale(size, high); c.drawBitmap(mask, 0f, 0f, paint); c.restore()
     }
 }
 

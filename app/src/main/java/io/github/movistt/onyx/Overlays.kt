@@ -57,10 +57,23 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -90,7 +103,7 @@ fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
         is Over.Tune -> TunePanel(ui, geo, o)
         is Over.Cube -> CubeSheet(ui, o)
         Over.Arrange -> ArrangeSheet(ui)
-        Over.Search -> Search(ui)
+        Over.Search -> {} // siehe AppMenu
         Over.Options -> Options(ui)
         Over.AddApps -> AddApps(ui)
         Over.HiddenApps -> HiddenApps(ui)
@@ -111,40 +124,59 @@ private fun appear(ms: Int = 260): State<Float> {
     return a.asState()
 }
 
+/** Der Finger auf dem App-Menü, gemessen am Bildschirm. Das Menü wandert mit, seine eigene Liste sähe deshalb nur den halben Weg. */
+private class Finger {
+    var y = 0f; set(v) { before = field; field = v }
+    private var before = 0f
+    val speed = VelocityTracker()
+    private var from = Float.NaN
+    private var rise = 1f
+    /** Hält das Menü am Finger, ab da, wo der Zug begonnen hat. */
+    fun pull(ui: Ui, way: Float) {
+        if (from.isNaN()) { from = before; rise = ui.rise }
+        ui.lift(rise - (y - from) / way)
+        if (ui.rise >= 1f && y <= from) from = Float.NaN
+    }
+    fun end() { from = Float.NaN }
+}
+private fun Modifier.follow(f: Finger) = pointerInput(f) { awaitPointerEventScope { while (true) { val c = awaitPointerEvent(PointerEventPass.Initial).changes.first(); f.speed.addPointerInputChange(c); f.y = c.position.y } } }
+
 /**
- * Runterwischen schließt: Steht die Liste ganz oben, folgt die Fläche dem Finger und geht nach genug Weg oder Schwung zu.
+ * Runterwischen schließt: Steht die Liste ganz oben, folgt das Menü dem Finger und geht nach genug Weg oder Schwung zu.
  * Sonst scrollt die Liste ganz normal. Funktioniert auch neben der Liste, zum Beispiel am Suchfeld.
  */
 @Composable
-private fun Modifier.pullToClose(ui: Ui): Modifier {
-    val scope = rememberCoroutineScope()
-    val pull = remember { Animatable(0f) }
+private fun Modifier.pullToClose(ui: Ui, f: Finger): Modifier {
     val dp = LocalDensity.current.density
-    fun drag(y: Float) { scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pull.snapTo((pull.value + y).coerceAtLeast(0f)) } }
-    fun end(speed: Float) { if (pull.value > 110 * dp || pull.value > 12 * dp && speed > 900 * dp) ui.over = null else scope.launch { pull.animateTo(0f, tween(220)) } }
+    val way = RISE.value * dp
+    fun end() {
+        f.end()
+        if (ui.rise >= 1f) return
+        val speed = f.speed.calculateVelocity().y
+        val open = if (kotlin.math.abs(speed) > 500 * dp) speed < 0 || ui.rise > .95f else ui.rise > .65f
+        ui.settle(open, -speed / way)
+        if (!open) ui.over = null
+    }
     val nested = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (pull.value <= 0f || available.y >= 0f) return Offset.Zero
-                val y = available.y.coerceAtLeast(-pull.value)
-                drag(y)
-                return Offset(0f, y)
+                if (ui.rise >= 1f || available.y >= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                f.pull(ui, way)
+                return Offset(0f, available.y)
             }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
-                drag(available.y)
+                f.pull(ui, way)
                 return Offset(0f, available.y)
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (pull.value <= 0f) return Velocity.Zero
-                end(available.y)
+                if (ui.rise >= 1f) return Velocity.Zero
+                end()
                 return available
             }
         }
     }
-    return nestedScroll(nested)
-        .draggable(rememberDraggableState { drag(it) }, Orientation.Vertical, onDragStopped = { end(it) })
-        .graphicsLayer { translationY = pull.value * .8f; alpha = 1 - (pull.value / (420 * dp)).coerceIn(0f, .7f) }
+    return nestedScroll(nested).draggable(rememberDraggableState { f.pull(ui, way) }, Orientation.Vertical, onDragStopped = { end() })
 }
 
 /** Fläche von unten mit Titel und Schließen-Knopf. */
@@ -167,8 +199,7 @@ private fun Sheet(ui: Ui, title: String, full: Boolean = false, close: () -> Uni
 }
 
 @Composable
-private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, look: Modifier = Modifier.background(Color(0xD91C1C21), CircleShape).border(1.dp, Hair, CircleShape), onTap: () -> Unit = {}, onGo: () -> Unit = {}, onChange: (String) -> Unit) {
-    val f = remember { FocusRequester() }
+private fun Field(value: String, hint: String, modifier: Modifier = Modifier, glyph: String? = "magnifying-glass", focus: Boolean = true, action: ImeAction = ImeAction.Search, look: Modifier = Modifier.background(Color(0xD91C1C21), CircleShape).border(1.dp, Hair, CircleShape), onTap: () -> Unit = {}, onGo: () -> Unit = {}, f: FocusRequester = remember { FocusRequester() }, onChange: (String) -> Unit) {
     val touch = remember { MutableInteractionSource() }
     LaunchedEffect(Unit) { touch.interactions.collect { if (it is PressInteraction.Release) onTap() } }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -197,11 +228,14 @@ private fun Line(glyph: String, text: String, sub: String? = null, end: (@Compos
 private fun Head(text: String) = T(text, 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, top = 26.dp, bottom = 12.dp).semantics { heading() }, w = 600, color = Mute, system = true)
 
 @OptIn(ExperimentalFoundationApi::class)
+/** Merkt sich, wo etwas liegt, und misst erst auf Nachfrage. So stimmt es auch, wenn sich das Menü noch bewegt. */
+private class Spot { var on: LayoutCoordinates? = null; operator fun invoke() = on?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
+
 @Composable
 private fun AppRow(ui: Ui, a: AppInfo, checked: Boolean? = null, onLong: ((Rect) -> Unit)? = null, onClick: (Rect) -> Unit) {
-    var at by remember { mutableStateOf(Rect.Zero) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).combinedClickable(onLongClick = onLong?.let { { it(at) } }) { onClick(at) }.padding(horizontal = 22.dp, vertical = 6.dp).semantics { if (checked != null) { role = Role.Checkbox; toggleableState = if (checked) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off } }, verticalAlignment = Alignment.CenterVertically) {
-        IconTile(ui.store, a, ui.store.glyphOf(a), 50.dp, Modifier.onGloballyPositioned { at = it.boundsInRoot() })
+    val at = remember { Spot() }
+    Row(Modifier.fillMaxWidth().heightIn(min = 70.dp).combinedClickable(onLongClick = onLong?.let { { it(at()) } }) { onClick(at()) }.padding(horizontal = 22.dp, vertical = 6.dp).semantics { if (checked != null) { role = Role.Checkbox; toggleableState = if (checked) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off } }, verticalAlignment = Alignment.CenterVertically) {
+        IconTile(ui.store, a, ui.store.glyphOf(a), 50.dp, Modifier.onPlaced { at.on = it })
         Spacer(Modifier.width(16.dp))
         T(ui.store.nameOf(a), 16.dp, Modifier.weight(1f), w = 500, system = true)
         if (checked != null) Box(Modifier.size(26.dp).background(if (checked) Ice else Color.Transparent, CircleShape).border(1.5.dp, if (checked) Ice else Color(0x59FFFFFF), CircleShape), Alignment.Center) { if (checked) Glyph("check", 16.dp, color = Ink) }
@@ -372,46 +406,101 @@ private val SETTINGS = listOf(
     Triple("Sicherheit", "pin sperre fingerabdruck", Settings.ACTION_SECURITY_SETTINGS), Triple("Apps verwalten", "", Settings.ACTION_APPLICATION_SETTINGS), Triple("Datum und Uhrzeit", "zeit", Settings.ACTION_DATE_SETTINGS),
     Triple("Sprache", "", Settings.ACTION_LOCALE_SETTINGS), Triple("Tastatur", "eingabe", Settings.ACTION_INPUT_METHOD_SETTINGS), Triple("NFC", "bezahlen", Settings.ACTION_NFC_SETTINGS), Triple("Bedienungshilfen", "barrierefrei", Settings.ACTION_ACCESSIBILITY_SETTINGS),
     Triple("Telefoninfo", "version android gerät", Settings.ACTION_DEVICE_INFO_SETTINGS), Triple("Einstellungen", "", Settings.ACTION_SETTINGS),
-)
+).map { Term(it.first, it.second.split(' ').filter(String::isNotEmpty)) to it }
+
+/** Die Fläche des App-Menüs. Glas darin misst seine Lage von hier aus, sonst zählte der Weg beim Hochziehen mit. */
+private val LocalBase = compositionLocalOf<() -> LayoutCoordinates?> { { null } }
 
 /** Glasfläche, die ihre Lage selbst verfolgt. Für alles, was im Menü liegt oder mitscrollt. */
 @Composable
 private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x80343840), low: Color = Color(0x8024272D)): Modifier {
     var at by remember { mutableStateOf(Offset.Zero) }
     val r = with(LocalDensity.current) { radius.toPx() }
-    return onGloballyPositioned { at = it.positionInRoot() }.glass(roundPath(r), top, low, ui.store.wallAt(ui.page), r) { at }
+    val base = LocalBase.current
+    // Erst wenn der Seitenwechsel fertig ist, damit das bereitliegende Menü beim Wischen nichts neu aufbaut
+    val wall by remember { derivedStateOf { ui.store.wallAt(ui.pager.settledPage) } }
+    return onGloballyPositioned { at = base()?.takeIf { b -> b.isAttached }?.localPositionOf(it) ?: it.positionInRoot() }.glass(roundPath(r), top, low, wall, r) { at }
 }
 
 /** Was das App-Menü gerade zeigt: Würfel, alle Apps oder einen Bereich. */
 private class Part(val title: String, val apps: List<AppInfo>, val id: String? = null)
 
+/**
+ * Das App-Menü. Es liegt nach dem Start fertig aufgebaut bereit und wird beim Hochwischen nur noch hingeschoben. Solange es nicht zu
+ * sehen ist, wird es nicht gezeichnet und nimmt keine Berührung an.
+ */
+@Composable
+fun AppMenu(ui: Ui) {
+    val open by remember { derivedStateOf { ui.over == Over.Search } }
+    val seen by remember { derivedStateOf { open || ui.rise > 0f } }
+    val shown = remember { { open } }
+    val visible = remember { { seen } }
+    var ready by remember { mutableStateOf(false) }
+    val finger = remember { Finger() }
+    LaunchedEffect(Unit) { delay(1600); ready = true }
+    LaunchedEffect(Unit) { snapshotFlow { open }.drop(1).collect { ui.settle(it) } }
+    // Einmal aufgebaut bleibt es. Danach liest hier nichts mehr mit, ob es offen ist, sonst würde es dabei doch neu aufgebaut
+    if (!ready) { if (seen) SideEffect { ready = true } else return }
+    // Beim Hochziehen und Zugleiten liegt das Menü weit neben dem Bildschirm und wird nur hierher gezeichnet.
+    // So gehen Berührungen durch, und man kann sofort weiterwischen
+    Box(Modifier.fillMaxSize()
+        .drawWithContent { if (open) drawContent() else translate(-3 * size.width) { this@drawWithContent.drawContent() } }
+        .layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { if (seen) p.place(if (open) 0 else 3 * p.width, 0) } }
+        .follow(finger)
+        // Als ein Bild bewegt: Das Glas darin muss dafür nur einmal gerechnet werden
+        .graphicsLayer { val p = ui.rise; translationY = (1 - p) * RISE.toPx(); alpha = ((p - .15f) / .5f).coerceIn(0f, 1f); compositingStrategy = if (p < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+    ) { Search(ui, finger, shown, visible) }
+}
+
+@Composable
+private fun BackIf(on: () -> Boolean, back: () -> Unit) = BackHandler(on(), back)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Search(ui: Ui) {
+private fun Search(ui: Ui, finger: Finger, shown: () -> Boolean, seen: () -> Boolean) {
     val store = ui.store
     var q by remember { mutableStateOf("") }
     var part by remember { mutableStateOf<Part?>(null) }
     val focus = LocalFocusManager.current
     val t = q.trim()
     val all = remember(store.apps, store.hidden) { store.apps.filter { it.key !in store.hidden } }
-    val hits = remember(t, all, store.names) { if (t.isEmpty()) emptyList() else all.mapNotNull { a -> rank(store.nameOf(a), t)?.let { it to a } }.sortedBy { it.first }.map { it.second } }
+    // Beim Schließen zurück auf Anfang. „Oft benutzt“ zählt danach neu, wenn gerade nichts zu sehen ist
+    var turn by remember { mutableIntStateOf(0) }
+    val grid = rememberLazyGridState()
+    LaunchedEffect(Unit) { snapshotFlow(seen).drop(1).collectLatest { if (!it) { q = ""; part = null; grid.scrollToItem(0); delay(300); turn++ } } }
+    val type = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        var was = false
+        snapshotFlow(shown).collectLatest { on ->
+            if (on) { was = true; withFrameNanos { }; type.requestFocus(); keyboard?.show() } else if (was) { was = false; focus.clearFocus(); keyboard?.hide() }
+        }
+    }
+    val terms = remember(all, store.names, store.picks, store.cubeNames) { all.map { it to store.termOf(it) } }
+    val found = remember(t, terms) {
+        val l = if (t.isEmpty()) emptyList() else terms.mapNotNull { (a, x) -> (if (store.isTaught(t, a.key)) -1 else x.score(t))?.let { it to a } }.sortedWith(compareBy({ it.first }, { -store.uses(it.second) }))
+        // Vermutete Tippfehler nur, wenn sonst nichts passt
+        if (l.any { it.first < 5 }) l.filter { it.first < 5 } else l
+    }
+    val hits = found.map { it.second }
+    val guess = found.firstOrNull()?.first == 5
     val sum = remember(t) { calc(t) }
-    val sets = remember(t) { if (t.length < 2) emptyList() else SETTINGS.filter { rank(it.first, t).let { r -> r != null && r < 2 } || norm(it.second).split(' ').any { w -> w.startsWith(norm(t)) } }.take(3) }
-    val tiles = remember(all, store.picks, store.cubeNames, store.cubeOrder) { store.tiles().map { (id, l) -> Part(store.cubeName(id), l, id) } }
-    val a by appear()
+    val sets = remember(t, hits) { if (t.length < 2) emptyList() else SETTINGS.mapNotNull { (x, s) -> x.score(t)?.takeIf { it != 3 && (it < 5 || hits.isEmpty()) }?.let { it to s } }.sortedBy { it.first }.map { it.second }.take(3) }
+    val tiles = remember(all, store.picks, store.cubeNames, store.cubeOrder, turn) { store.tiles().map { (id, l) -> Part(store.cubeName(id), l, id) } }
     fun back() { q = ""; part = null; focus.clearFocus() }
-    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
-    fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> ui.launch(x.key, r) } }
-    BackHandler(part != null || t.isNotEmpty()) { back() }
+    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> { store.teach(t, hits[0].key); ui.launch(hits[0].key) } sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
+    fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> if (t.isNotEmpty()) store.teach(t, x.key); ui.launch(x.key, r) } }
+    if (part != null || t.isNotEmpty()) BackIf(shown) { back() }
     // Der Platz für die Tastatur wird einmal freigehalten, statt die Liste in jedem Bild ihrer Animation neu auszumessen
     val keys = with(LocalDensity.current) { WindowInsets.imeAnimationTarget.getBottom(this).toDp() }
     val scrolled = remember { object : NestedScrollConnection { override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { if (available.y < -1f) focus.clearFocus(); return Offset.Zero } } }
     Scrim(ui)
-    Column(Modifier.fillMaxSize().nestedScroll(scrolled).pullToClose(ui).graphicsLayer { translationY = (1 - a) * 60.dp.toPx(); alpha = a }.statusBarsPadding()) {
-        Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), action = ImeAction.Go, look = Modifier.pane(ui, 25.dp, Color(0x80454952), Color(0x803A3E46)),
+    val base = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    CompositionLocalProvider(LocalBase provides { base[0] }) { Column(Modifier.fillMaxSize().onPlaced { base[0] = it }.nestedScroll(scrolled).pullToClose(ui, finger).statusBarsPadding()) {
+        Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), focus = false, f = type, action = ImeAction.Go, look = Modifier.pane(ui, 25.dp, Color(0x80454952), Color(0x803A3E46)),
             onTap = { if (part == null) part = Part("Alle Apps", all) }, onGo = ::go) { q = it }
         val open = part
-        if (open == null && t.isEmpty()) Cubes(ui, tiles, keys) { focus.clearFocus(); part = it }
+        if (open == null && t.isEmpty()) Cubes(ui, tiles, keys, grid) { focus.clearFocus(); part = it }
         else key(open) {
             val b by appear(220)
             LazyColumn(Modifier.weight(1f, fill = false).padding(start = 16.dp, end = 16.dp, bottom = 16.dp + keys).graphicsLayer { alpha = b; scaleX = .96f + .04f * b; scaleY = scaleX; transformOrigin = TransformOrigin(.5f, 0f) }
@@ -428,20 +517,21 @@ private fun Search(ui: Ui) {
                     rows(open.apps, "a")
                 } else {
                     if (sum != null) item { Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { Glyph("calculator", 30.dp); Spacer(Modifier.width(16.dp)); T("= $sum", 32.dp, w = 300, system = true) } }
+                    if (guess) item { Head("Meintest du?") }
                     rows(hits, "h")
                     if (sets.isNotEmpty()) { item { Head("Einstellungen") }; items(sets) { s -> Line("gear-six", s.first) { ui.leave { ui.act.open(Intent(s.third)) } } } }
                     if (sum == null) item { Head("Web"); Line("globe-simple", "„$t“ im Web suchen") { ui.leave { ui.act.web(t) } } }
                 }
             }
         }
-    }
+    } }
 }
 
 /** Die Bereiche als Glas-Würfel: drei große Apps, unten rechts vier kleine. Die kleinen öffnen die ganze Liste. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, keys: Dp, open: (Part) -> Unit) {
-    LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp + keys), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, keys: Dp, state: LazyGridState, open: (Part) -> Unit) {
+    LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), state, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp + keys), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         items(tiles, key = { it.id!! }) { p ->
             val id = p.id!!
             // In der Vorschau stehen die am meisten benutzten vorn, in der Liste gilt das Alphabet
@@ -474,9 +564,9 @@ private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, keys: Dp, open: (Part) 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CubeApp(ui: Ui, x: AppInfo, s: Dp) {
-    var at by remember { mutableStateOf(Rect.Zero) }
-    Box(Modifier.clip(RoundedCornerShape(20.dp)).combinedClickable(role = Role.Button, onLongClick = { ui.buzz(); ui.over = Over.Menu(null, x.key, at) }) { ui.launch(x.key, at) }.semantics { contentDescription = ui.store.nameOf(x) }) {
-        IconTile(ui.store, x, ui.store.glyphOf(x), s, Modifier.onGloballyPositioned { at = it.boundsInRoot() })
+    val at = remember { Spot() }
+    Box(Modifier.clip(RoundedCornerShape(20.dp)).combinedClickable(role = Role.Button, onLongClick = { ui.buzz(); ui.over = Over.Menu(null, x.key, at()) }) { ui.launch(x.key, at()) }.semantics { contentDescription = ui.store.nameOf(x) }) {
+        IconTile(ui.store, x, ui.store.glyphOf(x), s, Modifier.onPlaced { at.on = it })
     }
 }
 
@@ -486,10 +576,11 @@ private fun CubeApp(ui: Ui, x: AppInfo, s: Dp) {
 private fun ColumnScope.PickApps(ui: Ui, button: (Int) -> String, start: Set<String>, filter: (AppInfo) -> Boolean, onDone: (List<String>) -> Unit) {
     var q by remember { mutableStateOf("") }
     var on by remember { mutableStateOf(start.toList()) }
+    val terms = remember(ui.store.apps, ui.store.names) { ui.store.apps.associate { it.key to ui.store.termOf(it) } }
     Field(q, "Apps suchen", Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp), focus = false) { q = it }
     Box(Modifier.weight(1f)) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 104.dp)) {
-            items(ui.store.apps.filter { filter(it) && (q.isBlank() || rank(ui.store.nameOf(it), q.trim()) != null) }, key = { it.key }) { a -> AppRow(ui, a, a.key in on) { on = if (a.key in on) on - a.key else on + a.key } }
+            items(ui.store.apps.filter { filter(it) && (q.isBlank() || terms.getValue(it.key).score(q) != null) }, key = { it.key }) { a -> AppRow(ui, a, a.key in on) { on = if (a.key in on) on - a.key else on + a.key } }
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to Color(0x00131316), .3f to Color(0xFF131316))).padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 14.dp)) {
             Button(button(on.size), on.isNotEmpty(), Modifier.fillMaxWidth().heightIn(min = 54.dp)) { onDone(on) }

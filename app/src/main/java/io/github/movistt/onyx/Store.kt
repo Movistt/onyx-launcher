@@ -76,6 +76,9 @@ class Store(val ctx: Context) {
     var names by mutableStateOf(readMap("names")); private set
     var glyphs by mutableStateOf(readMap("glyphs")); private set
     var hidden by mutableStateOf(prefs.getStringSet("hidden", emptySet())!!.toSet()); private set
+    /** Die zuletzt gezeigte Seite, damit sie auch bleibt, wenn Android Onyx im Hintergrund beendet. */
+    var lastPage = prefs.getInt("page", 0); private set
+    fun keepPage(p: Int) { if (p != lastPage) { lastPage = p; prefs.edit().putInt("page", p).apply() } }
     private var counts by mutableStateOf(readMap("counts"))
     var clear by mutableFloatStateOf(prefs.getFloat("clear", .45f)); private set
     var showNames by mutableStateOf(prefs.getBoolean("showNames", false)); private set
@@ -194,6 +197,11 @@ class Store(val ctx: Context) {
         val seen = apps.filter { it.key !in hidden }
         return (seen.filter { uses(it) > 0 }.sortedByDescending { uses(it) } + onHome.mapNotNull { app(it) }.filter { it.key !in hidden }).distinct().take(12)
     }
+    /** Welche App bei welcher Eingabe geöffnet wurde. Beim nächsten Mal steht sie dort ganz oben. Bleibt auf dem Handy. */
+    private var taught = readMap("taught")
+    fun teach(query: String, key: String) { val q = plain(query.trim()); if (q.isEmpty() || taught[q] == key) return; taught = (taught - q + (q to key)).entries.toList().takeLast(200).associate { it.toPair() }; saveMap("taught", taught) }
+    fun isTaught(query: String, key: String) = taught[plain(query.trim())] == key
+    fun termOf(a: AppInfo) = Term(nameOf(a), tagsOf(a.pkg, a.label) + a.label + cubeName(cubeOf(a)))
     fun count(key: String) { counts = counts + (key to ((counts[key]?.toIntOrNull() ?: 0) + 1).toString()); saveMap("counts", counts) }
     /** Selbst vergebene Namen der Würfel. Was mit „own“ beginnt, ist ein selbst angelegter. */
     var cubeNames by mutableStateOf(readMap("cubeNames")); private set

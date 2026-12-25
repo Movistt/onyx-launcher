@@ -36,8 +36,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
@@ -48,7 +51,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -92,6 +97,20 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     var geo by mutableStateOf<Geo?>(null)
     lateinit var pager: PagerState
     val fog = Animatable(0f)
+    /** Wie weit das App-Menü hochgezogen ist: 0 = nicht zu sehen, 1 = offen. Folgt dem Finger. */
+    var rise by mutableFloatStateOf(0f); private set
+    private var settling: Job? = null
+    private var target = false
+
+    /** Zieht das Menü mit dem Finger. Ein laufendes Gleiten hört dabei sofort auf. */
+    fun lift(p: Float) { settling?.cancel(); rise = p.coerceIn(0f, 1f) }
+    /** Lässt das Menü auf- oder zugleiten. push ist der Schwung des Fingers in Menüwegen je Sekunde. */
+    fun settle(open: Boolean, push: Float = 0f) {
+        if (target == open && settling?.isActive == true) return
+        settling?.cancel()
+        target = open
+        settling = scope.launch { animate(rise, if (open) 1f else 0f, push, spring(1f, 520f, .002f)) { v, _ -> rise = v.coerceIn(0f, 1f) } }
+    }
     val page get() = pager.currentPage.coerceIn(0, store.pages - 1)
 
     fun buzz(kind: Int = HapticFeedbackConstants.LONG_PRESS) { view.performHapticFeedback(kind) }
@@ -113,6 +132,9 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     fun clearFog() { scope.launch { fog.animateTo(0f, tween(320)) } }
 }
 
+/** So weit muss der Finger das App-Menü ziehen, bis es ganz offen ist. */
+val RISE = 230.dp
+
 private val RAIN = CubicBezierEasing(.25f, 1.25f, .45f, 1f)
 private const val INTRO = 1150f
 
@@ -120,7 +142,7 @@ private const val INTRO = 1150f
 fun HomeScreen(ui: Ui) {
     val store = ui.store
     val density = LocalDensity.current
-    ui.pager = rememberPagerState { store.pages + if (ui.drag != null) 1 else 0 }
+    ui.pager = rememberPagerState(store.lastPage.coerceIn(0, store.pages - 1)) { store.pages + if (ui.drag != null) 1 else 0 }
     val pager = ui.pager
     val intro = remember { Animatable(0f) }
 
@@ -130,8 +152,11 @@ fun HomeScreen(ui: Ui) {
         store.armed = false
         intro.animateTo(INTRO, tween(INTRO.toInt(), easing = LinearEasing))
     }
+    LaunchedEffect(Unit) { snapshotFlow { pager.settledPage }.collect { store.keepPage(it) } }
+    // Wird der Bildschirm neu aufgebaut, darf ein früherer Druck auf „Home“ nicht noch einmal zählen
+    val before = remember { store.homeTick }
     LaunchedEffect(store.homeTick) {
-        if (store.homeTick == 0) return@LaunchedEffect
+        if (store.homeTick == before) return@LaunchedEffect
         if (ui.over != null || ui.sel != null) { ui.over = null; ui.sel = null } else if (pager.currentPage != 0) pager.animateScrollToPage(0)
     }
     LaunchedEffect(ui.toast) { if (ui.toast != null) { delay(2200); ui.toast = null } }
@@ -146,7 +171,14 @@ fun HomeScreen(ui: Ui) {
         SideEffect { ui.geo = geo }
         LaunchedEffect(W, H) { store.screen(W.toInt(), H.toInt()) }
         // Als Zustand weitergereicht und erst beim Zeichnen gelesen, sonst baut sich der Start in jedem Bild der Animation neu auf
-        val blur = animateFloatAsState(if (ui.over != null && ui.over !is Over.Resize && ui.over !is Over.Tune) 1f else 0f, tween(260), label = "blur")
+        val blur = remember { Animatable(0f) }
+        LaunchedEffect(Unit) { snapshotFlow { ui.over.let { it != null && it !is Over.Resize && it !is Over.Tune && it != Over.Search } }.collectLatest { blur.animateTo(if (it) 1f else 0f, tween(260)) } }
+        // Hinter dem App-Menü liegt statt der teuren Unschärfe der schon fertig verschwommene Hintergrund, und der Start blendet aus
+        val soft = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) }
+        val lock by remember { derivedStateOf { ui.drag != null || ui.over.let { it != null && it != Over.Search } } }
+        // Seiten, auf denen ein Motiv vor der Glas-Uhr steht
+        val fronts by remember(geo) { derivedStateOf { if (!store.depth) emptyMap() else store.items.filter { it.page >= 0 && it.key == Own.TALL.name }.mapNotNull { i -> val r = geo.rect(i); val look = ClockLook.of(i.glyph)
+            store.wallAt(i.page)?.takeIf { look.behind(it, r.topLeft, r.width, r.height) }?.let { i.page to Front(it, r.top + look.low(r.width, r.height), geo.dockY) } }.toMap() } }
         val px = { v: Float -> with(density) { v.toDp() } }
 
         fun rain(row: Int, col: Int): Pair<Float, Float> {
@@ -174,10 +206,19 @@ fun HomeScreen(ui: Ui) {
                 val a = store.wallAt(at.toInt())
                 val b = store.wallAt(at.toInt() + 1)
                 a?.let { drawImage(it.sharp, dstSize = full) }
-                if (b != null && b !== a && at % 1 > .001f) drawImage(b.sharp, dstSize = full, alpha = at % 1)
+                val far = at % 1
+                if (b != null && b !== a && far > .001f) {
+                    drawImage(b.sharp, dstSize = full, alpha = far)
+                    // Wo ein Motiv vor der Uhr steht, bleibt es stehen, bis die Uhr fast weg ist. Sonst schiene sie durch
+                    fronts[at.toInt()]?.draw(drawContext.canvas.nativeCanvas, hold(far))
+                    fronts[at.toInt() + 1]?.draw(drawContext.canvas.nativeCanvas, hold(1 - far))
+                }
+                val up = ui.rise
+                if (up > 0f) (if (far > .5f) b ?: a else a)?.let { w -> soft.alpha = (up * 255).roundToInt(); drawContext.canvas.nativeCanvas.drawBitmap(w.blur, null, android.graphics.Rect(0, 0, full.width, full.height), soft) }
             }
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1 - ui.fog.value }) {
-                HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = ui.drag == null && ui.over == null) { p ->
+            // Erst geht der Start, dann kommt das Menü, damit nie beides übereinander steht
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1 - ui.fog.value) * (1 - ui.rise / .4f).coerceAtLeast(0f); if (ui.rise > 0f) compositingStrategy = CompositingStrategy.Offscreen }) {
+                HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = !lock) { p ->
                     Box(Modifier.fillMaxSize().afterHold(ui)) {
                         store.items.filter { it.page == p }.forEach { i ->
                             key(i.id) {
@@ -225,14 +266,19 @@ fun HomeScreen(ui: Ui) {
             }
             EdgePaging(ui, geo)
         }
-        val dim by remember { derivedStateOf { blur.value > .01f } }
-        if (dim) Box(Modifier.fillMaxSize().graphicsLayer { alpha = blur.value }.background(Color(0x6B000000)))
-        ui.over?.let { Overlay(ui, geo, it) }
+        val dim by remember { derivedStateOf { blur.value > .01f || ui.rise > .01f } }
+        if (dim) Box(Modifier.fillMaxSize().graphicsLayer { alpha = max(blur.value, ui.rise) }.background(Color(0x6B000000)))
+        AppMenu(ui)
+        Above(ui, geo)
         ui.toast?.let { t ->
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.dotsY + 8 * geo.dp)).background(Panel, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
         }
     }
 }
+
+/** Was gerade über dem Start liegt. Eigene Funktion, damit Öffnen und Schließen nicht den ganzen Start neu aufbauen. */
+@Composable
+private fun Above(ui: Ui, geo: Geo) { ui.over?.let { Overlay(ui, geo, it) } }
 
 @Composable
 fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)? = null, at: (() -> Offset)?) {
@@ -437,6 +483,8 @@ private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
         if (ui.over != null) return@awaitEachGesture
         val hit = ui.hit(down.position, g)
         val slop = viewConfiguration.touchSlop
+        val speed = VelocityTracker().apply { addPointerInputChange(down) }
+        var start = 0f
         // Fremde Widgets dürfen selbst scrollen. Überall sonst entscheidet die Hauptrichtung, bevor der Seitenwechsel
         // die Bewegung sieht: Bis etwa 60 Grad schräg gilt sie als Hoch- oder Runterwischen.
         val foreign = hit?.kind == Kind.EXT
@@ -444,13 +492,16 @@ private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
             while (true) {
                 if (!foreign) {
                     val e = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull G.OTHER
+                    speed.addPointerInputChange(e)
                     val m = e.position - down.position
-                    if (e.pressed && ui.sel == null && m.getDistance() > slop && steep(m.x, m.y)) { e.consume(); return@withTimeoutOrNull G.SWIPE }
+                    if (e.pressed && ui.sel == null && m.getDistance() > slop && steep(m.x, m.y)) { start = m.y; e.consume(); return@withTimeoutOrNull G.SWIPE }
                 }
                 val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull G.OTHER
                 if (c.isConsumed && hit?.kind != Kind.EXT) return@withTimeoutOrNull G.OTHER
                 if (!c.pressed) return@withTimeoutOrNull G.TAP
                 val d = c.position - down.position
+                if (foreign) speed.addPointerInputChange(c)
+                if (d.getDistance() > slop) start = d.y
                 if (d.getDistance() > slop) return@withTimeoutOrNull if (abs(d.y) > abs(d.x)) G.SWIPE else G.OTHER
             }
             @Suppress("UNREACHABLE_CODE") G.OTHER
@@ -458,13 +509,29 @@ private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
         when (kind) {
             G.OTHER -> {}
             G.TAP -> if (hit != null) ui.tap(hit, g)
-            G.SWIPE -> if (ui.sel == null) while (true) {
-                val c = awaitPointerEvent(if (foreign) PointerEventPass.Main else PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                if (!c.pressed || foreign && c.isConsumed) break
-                val y = c.position.y - down.position.y
-                c.consume()
-                if (y < -48 * g.dp) { ui.over = Over.Search; break }
-                if (y > 48 * g.dp) { ui.act.notifications(); break }
+            G.SWIPE -> if (ui.sel == null) {
+                // Das Menü hängt am Finger, sobald die Richtung klar ist. Beim Loslassen zählt der Schwung, sonst der Weg
+                val way = RISE.toPx()
+                val from = ui.rise
+                var y = start
+                var lost = true
+                try {
+                    while (true) {
+                        val c = awaitPointerEvent(if (foreign) PointerEventPass.Main else PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        if (foreign && c.isConsumed) break
+                        speed.addPointerInputChange(c)
+                        if (!c.pressed) { lost = false; break }
+                        y = c.position.y - down.position.y
+                        c.consume()
+                        if (y > 48 * g.dp && ui.rise == 0f) { ui.act.notifications(); break }
+                        if (y < start || ui.rise > 0f) ui.lift(from + (start - y) / way)
+                    }
+                } finally {
+                    val v = -speed.calculateVelocity().y
+                    val open = !lost && y < -20 * g.dp && if (abs(v) > 300 * g.dp) v > 0 else ui.rise > .2f
+                    if (open || ui.rise > 0f) ui.settle(open, v / way)
+                    if (open) ui.over = Over.Search
+                }
             }
             null -> {
                 if (ui.sel != null || ui.pager.isScrollInProgress) return@awaitEachGesture

@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
     private val store get() = (application as OnyxApp).store
     private var ui: Ui? = null
     var isVisible = false; private set
+    /** Der Start war ganz verdeckt, zum Beispiel von einer App. */
+    private var away = false
 
     private var photoFor = -1L
     private var photoPage = -1
@@ -69,10 +71,18 @@ class MainActivity : ComponentActivity() {
     }
     override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putLong("photoFor", photoFor); o.putInt("photoPage", photoPage); o.putInt("pending", pending); o.putInt("page", pendingPage) }
     override fun onStart() { super.onStart(); isVisible = true; store.start(); ui?.clearFog() }
-    override fun onResume() { super.onResume(); rain() }
-    override fun onStop() { super.onStop(); isVisible = false; store.stop() }
+    override fun onResume() { super.onResume(); away = false; rain() }
+    override fun onStop() { super.onStop(); isVisible = false; away = true; store.stop() }
     override fun onDestroy() { unregisterReceiver(screen); super.onDestroy() }
-    override fun onNewIntent(i: Intent) { super.onNewIntent(i); if (i.hasCategory(Intent.CATEGORY_HOME) && isVisible) store.homeTick++; settings(i) }
+    /**
+     * Auch wer aus einer App nach Hause wischt, löst das hier aus. Dann bleibt die Seite, auf der man war. Nur wer schon auf dem Start ist,
+     * kommt damit zur ersten Seite. isVisible taugt dafür nicht, je nach Android ist es hier schon wieder wahr.
+     */
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        if (i.hasCategory(Intent.CATEGORY_HOME)) { if (away) { ui?.over = null; ui?.sel = null } else store.homeTick++ }
+        settings(i)
+    }
     /** Über das Onyx-Icon geöffnet: Einstellungen zeigen, außer beim allerersten Start. */
     private fun settings(i: Intent) { if (i.hasCategory(Intent.CATEGORY_LAUNCHER) && !store.hint) ui?.over = Over.Options }
 

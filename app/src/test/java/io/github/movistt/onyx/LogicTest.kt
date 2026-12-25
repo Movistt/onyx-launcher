@@ -20,11 +20,30 @@ class LogicTest {
         assertFalse(newer("1.0.9", "1.1.0"))
     }
     @Test fun suche() {
-        assertEquals(0, rank("Kamera", "ka"))
-        assertEquals(1, rank("Google Kalender", "ka"))
-        assertEquals(2, rank("Einkauf", "ka"))
-        assertEquals(0, rank("Übersetzer", "ub"))
-        assertNull(rank("Uhr", "ka"))
+        fun s(name: String, q: String) = Term(name).score(q)
+        assertEquals(0, s("Kamera", "ka")); assertEquals(1, s("Google Kalender", "ka")); assertEquals(3, s("Einkauf", "ka")); assertNull(s("Uhr", "ka"))
+        listOf("ub", "üb", "ueb", "uebersetzer").forEach { assertEquals(it, 0, s("Übersetzer", it)) }
+        assertEquals(0, s("WhatsApp", "whats app")); assertEquals(0, s("YouTube", "you tube")); assertEquals(0, s("Straßenbahn", "strass"))
+        // Abkürzungen und Wortanfänge in beliebiger Reihenfolge
+        assertEquals(2, s("YouTube", "yt")); assertEquals(2, s("Google Maps", "gm")); assertEquals(2, s("Google Maps", "maps goo"))
+        assertNull(s("Discord", "+")); assertNull(s("Einkauf", "k"))
+    }
+    @Test fun sucheMitTippfehlern() {
+        for ((q, name) in listOf("spotfy" to "Spotify", "sptoify" to "Spotify", "whtasapp" to "WhatsApp", "instgram" to "Instagram", "yutube" to "YouTube", "discrod" to "Discord", "calender" to "Kalender", "kalendar" to "Google Kalender", "netflx" to "Netflix"))
+            assertEquals(q, 5, Term(name).score(q))
+        // Kurze oder ganz andere Wörter gelten nicht als Tippfehler
+        for ((q, name) in listOf("uhr" to "Uber", "maps" to "Chess", "bank" to "Bahn", "wetter" to "Twitter Lite", "steam" to "Telegram")) assertTrue("$q $name", Term(name).score(q).let { it == null || it == 5 && q == "bank" })
+        assertEquals(1, typos("ab", "ba")); assertEquals(0, typos("kam", "kamera")); assertEquals(1, typos("kaamera", "kamera"))
+    }
+    @Test fun sucheNachBegriffen() {
+        fun s(pkg: String, name: String, q: String) = Term(name, tagsOf(pkg, name)).score(q)
+        assertEquals(4, s("com.spotify.music", "Spotify", "musik")); assertEquals(4, s("com.google.android.deskclock", "Uhr", "wecker"))
+        assertEquals(4, s("com.google.android.gm", "Gmail", "e-mail")); assertEquals(4, s("com.paypal.android.p2pmobile", "PayPal", "ueberweisung"))
+        assertNull(s("com.zhiliaoapp.musically", "TikTok", "musik")); assertNull(s("com.discord", "Discord", "wecker"))
+    }
+    @Test fun motivBleibt() {
+        assertEquals(1f, hold(0f), 0f); assertEquals(1f, hold(.6f), 0f); assertEquals(0f, hold(1f), 0f)
+        assertTrue(hold(.7f) > hold(.8f))
     }
     @Test fun uhrInWorten() {
         assertEquals("Viertel vor vier", timeWords(15, 45).joinToString(" "))

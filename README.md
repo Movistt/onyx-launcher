@@ -14,7 +14,7 @@ Onyx braucht Android 12 oder neuer. Updates holst du später in den Onyx-Einstel
 
 ## Bedienung
 
-- **Nach oben wischen:** App-Menü mit Bereichen, Suche, Rechner, Einstellungen, Websuche. Runterwischen schließt es wieder
+- **Nach oben wischen:** App-Menü mit Bereichen, Suche, Rechner, Einstellungen, Websuche. Die Suche verzeiht Tippfehler, kennt Abkürzungen („yt“) und Begriffe („Musik“) und merkt sich auf dem Handy, was du öffnest. Runterwischen schließt es wieder
 - **Würfel im App-Menü:** öffnen und auf das Plus tippen, um Apps einzufügen. Oder eine App halten und „Würfel wechseln“ wählen. Ganz unten legst du eigene Würfel an und änderst die Reihenfolge
 - **Glas-Uhr halten:** „Uhr anpassen“ ändert Größe, Höhe und Glasstärke
 - **Nach unten wischen:** Benachrichtigungen

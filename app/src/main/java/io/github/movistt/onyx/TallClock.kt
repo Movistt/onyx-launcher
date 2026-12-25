@@ -51,6 +51,10 @@ fun ClockLook.date() = max(size, .75f)
 fun ClockLook.top(w: Float) = w * TALL_TOP * date()
 /** Breite einer Ziffer bei dieser Breite des Widgets. */
 fun ClockLook.digit(w: Float) = w * size * .201f
+/** Unterkante der Ziffern. */
+fun ClockLook.low(w: Float, h: Float) = top(w) + digit(w) * fit(w, h)
+/** Verdeckt das Motiv des Hintergrunds einen Teil dieser Uhr? spot ist ihr Platz auf dem Bildschirm. */
+fun ClockLook.behind(wall: Wall, spot: Offset, w: Float, h: Float): Boolean { val side = w * (1 - size) / 2; return wall.front != null && wall.covers(spot.x + side, spot.y + top(w), spot.x + w - side, spot.y + low(w, h)) }
 /** Höhe einer Ziffer im Verhältnis zu ihrer Breite, so wie sie in dieses Feld passt. */
 fun ClockLook.fit(w: Float, h: Float) = min((h - top(w)) / digit(w), if (high > 0) high else 3.65f)
 
@@ -111,7 +115,6 @@ class ClockPic(val glass: Bitmap?, val cut: Bitmap?, val x: Float, val y: Float,
 fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: Float, depth: Boolean, look: ClockLook = ClockLook()): ClockPic {
     val k = strokes(time, w, h, look)
     val y0 = look.top(w)
-    val side = w * (1 - look.size) / 2
     val pad = ceil(30 * dp).toInt()
     val ox = -pad
     val oy = floor(y0).toInt() - pad
@@ -246,7 +249,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
     } else null
 
     // ---------- Dasselbe mit dem Motiv davor. Dessen Schablone ist klein, deshalb wird ihre Kante hier glatt nachgezogen
-    val front = wall?.front?.takeIf { depth && wall.covers(spot.x + side, spot.y + y0, spot.x + w - side, spot.y + k.bottom) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat(), lens)
+    val front = wall?.front?.takeIf { depth && look.behind(wall, spot, w, h) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat(), lens)
     val mask = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     Canvas(mask).drawBitmap(front, Matrix().apply { setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat()); postTranslate(-spot.x - ox, -spot.y - oy) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt() })
     val px = IntArray(bw * bh).also { mask.getPixels(it, 0, bw, 0, 0, bw, bh) }
@@ -325,8 +328,8 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
                 glass(n)
                 m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())
                 m.postTranslate(-o.x, -o.y)
-                // Mit seinem Hintergrund blendet auch das Motiv aus
-                cut.alpha = ((1 - (n?.part ?: 0f)) * 255).roundToInt()
+                // Das Motiv bleibt länger stehen als sein Hintergrund, genauso wie Fronts es zeichnet
+                cut.alpha = (hold(n?.part ?: 0f) * 255).roundToInt()
                 c.drawBitmap(front, m, cut)
                 c.restore()
             }
