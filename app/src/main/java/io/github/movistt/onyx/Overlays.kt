@@ -26,11 +26,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -45,6 +47,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -84,6 +87,9 @@ fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
         is Over.Move -> MoveSheet(ui, o)
         is Over.Fill -> FillSheet(ui, o)
         is Over.Resize -> ResizeBar(ui, geo, o)
+        is Over.Tune -> TunePanel(ui, geo, o)
+        is Over.Cube -> CubeSheet(ui, o)
+        Over.Arrange -> ArrangeSheet(ui)
         Over.Search -> Search(ui)
         Over.Options -> Options(ui)
         Over.AddApps -> AddApps(ui)
@@ -276,7 +282,7 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
                 when (Own.valueOf(i.key)) {
                     Own.TALL, Own.ROUND, Own.CLOCK, Own.WORDS -> {
                         add("clock", "Uhr-Stil wechseln") { store.nextClock(i) }
-                        if (i.key == Own.TALL.name) add("swap", "Größe ändern", false) { ui.over = Over.Resize(i.id) }
+                        if (i.key == Own.TALL.name) add("paint-brush", "Uhr anpassen", false) { ui.over = Over.Tune(i.id) }
                     }
                     Own.PHOTO -> add("images", "Foto wählen") { ui.act.pickPhoto(i.id) }
                     Own.WEATHER, Own.SKY -> add("map-trifold", "Stadt ändern", false) { ui.over = Over.CityPick }
@@ -377,7 +383,7 @@ private fun Modifier.pane(ui: Ui, radius: Dp, top: Color = Color(0x80343840), lo
 }
 
 /** Was das App-Menü gerade zeigt: Würfel, alle Apps oder einen Bereich. */
-private class Part(val title: String, val apps: List<AppInfo>, val area: Area? = null)
+private class Part(val title: String, val apps: List<AppInfo>, val id: String? = null)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -391,7 +397,7 @@ private fun Search(ui: Ui) {
     val hits = remember(t, all, store.names) { if (t.isEmpty()) emptyList() else all.mapNotNull { a -> rank(store.nameOf(a), t)?.let { it to a } }.sortedBy { it.first }.map { it.second } }
     val sum = remember(t) { calc(t) }
     val sets = remember(t) { if (t.length < 2) emptyList() else SETTINGS.filter { rank(it.first, t).let { r -> r != null && r < 2 } || norm(it.second).split(' ').any { w -> w.startsWith(norm(t)) } }.take(3) }
-    val tiles = remember(all, store.picks) { listOf(Part("Oft benutzt", store.often())).filter { it.apps.isNotEmpty() } + store.cubes().map { (a, l) -> Part(a.label, l, a) } }
+    val tiles = remember(all, store.picks, store.cubeNames, store.cubeOrder) { store.tiles().map { (id, l) -> Part(store.cubeName(id), l, id) } }
     val a by appear()
     fun back() { q = ""; part = null; focus.clearFocus() }
     fun go() { when { sum != null -> {}; hits.isNotEmpty() -> ui.launch(hits[0].key); sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
@@ -415,7 +421,8 @@ private fun Search(ui: Ui) {
                         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { back() }.semantics { contentDescription = "Zurück zu den Bereichen" }, Alignment.Center) { Glyph("arrow-left", 20.dp, color = Soft) }
                             T(open.title, 17.dp, Modifier.weight(1f).padding(start = 6.dp).semantics { heading() }, w = 600, system = true)
-                            if (open.area != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); ui.over = Over.Fill(open.area) }.semantics { contentDescription = "Apps in ${open.title} einfügen" }, Alignment.Center) { Glyph("plus-circle", 22.dp, color = Soft) }
+                            if (open.id != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); ui.over = Over.Cube(open.id) }.semantics { contentDescription = "${open.title} bearbeiten" }, Alignment.Center) { Glyph("pencil-simple", 20.dp, color = Soft) }
+                            if (open.id != null && open.id != OFTEN) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { focus.clearFocus(); ui.over = Over.Fill(open.id) }.semantics { contentDescription = "Apps in ${open.title} einfügen" }, Alignment.Center) { Glyph("plus-circle", 22.dp, color = Soft) }
                         }
                     }
                     rows(open.apps, "a")
@@ -431,17 +438,20 @@ private fun Search(ui: Ui) {
 }
 
 /** Die Bereiche als Glas-Würfel: drei große Apps, unten rechts vier kleine. Die kleinen öffnen die ganze Liste. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, keys: Dp, open: (Part) -> Unit) {
     LazyVerticalGrid(GridCells.Fixed(2), Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp + keys), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        items(tiles, key = { it.title }) { p ->
+        items(tiles, key = { it.id!! }) { p ->
+            val id = p.id!!
             // In der Vorschau stehen die am meisten benutzten vorn, in der Liste gilt das Alphabet
-            val l = remember(p) { if (p.title == "Oft benutzt") p.apps else p.apps.sortedByDescending { ui.store.uses(it) } }
+            val l = remember(p) { if (id == OFTEN) p.apps else p.apps.sortedByDescending { ui.store.uses(it) } }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f).pane(ui, 32.dp)) {
                     val pad = maxWidth * .08f
                     val cell = (maxWidth - pad * 2) / 2
                     val more = l.size > 4
+                    if (l.isEmpty()) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(32.dp)).clickable(role = Role.Button) { ui.over = Over.Fill(id) }.semantics { contentDescription = "Apps in ${p.title} einfügen" }, Alignment.Center) { Glyph("plus-circle", 34.dp, color = Soft) }
                     l.take(if (more) 3 else 4).forEachIndexed { n, x ->
                         Box(Modifier.offset(pad + cell * (n % 2), pad + cell * (n / 2)).size(cell), Alignment.Center) { CubeApp(ui, x, cell * .74f) }
                     }
@@ -450,7 +460,12 @@ private fun ColumnScope.Cubes(ui: Ui, tiles: List<Part>, keys: Dp, open: (Part) 
                         l.drop(3).take(4).forEachIndexed { n, x -> Box(Modifier.offset(cell * .08f + cell * .42f * (n % 2), cell * .08f + cell * .42f * (n / 2)).size(cell * .42f), Alignment.Center) { IconTile(ui.store, x, ui.store.glyphOf(x), small) } }
                     }
                 }
-                T(p.title, 13.5.dp, Modifier.fillMaxWidth().clip(CircleShape).clickable(role = Role.Button) { open(p) }.padding(vertical = 8.dp), w = 500, color = Color(0xFFE4E7EB), align = TextAlign.Center, system = true)
+                T(p.title, 13.5.dp, Modifier.fillMaxWidth().clip(CircleShape).combinedClickable(role = Role.Button, onLongClickLabel = "Würfel bearbeiten", onLongClick = { ui.buzz(); ui.over = Over.Cube(id) }) { if (l.isEmpty()) ui.over = Over.Fill(id) else open(p) }.padding(vertical = 8.dp), w = 500, color = Color(0xFFE4E7EB), align = TextAlign.Center, system = true)
+            }
+        }
+        item(key = "unten", span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                for ((text, to) in listOf("Neuer Würfel" to Over.Cube(null), "Anordnen" to Over.Arrange)) Box(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button) { ui.over = to }.padding(horizontal = 18.dp), Alignment.Center) { T(text, 14.dp, w = 500, color = Soft, system = true) }
             }
         }
     }
@@ -598,7 +613,8 @@ private fun MoveSheet(ui: Ui, o: Over.Move) {
     Sheet(ui, "${store.nameOf(app)} einsortieren", close = menu) {
         BackHandler { menu() }
         LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(bottom = 14.dp)) {
-            items(Area.entries) { a -> Line(if (a == now) "check-circle" else "folder-simple", a.label) { store.place(o.key, a); ui.toast = "Liegt jetzt in ${a.label}"; menu() } }
+            item { Line("plus-circle", "Neuer Würfel") { ui.over = Over.Cube(null, o.key) } }
+            items(store.cubeOrder.filter { it != OFTEN }) { a -> Line(if (a == now) "check-circle" else "folder-simple", store.cubeName(a)) { store.place(o.key, a); ui.toast = "Liegt jetzt in ${store.cubeName(a)}"; menu() } }
             if (o.key in store.picks) item { Line("sparkle", "Automatisch einsortieren") { store.place(o.key, null); menu() } }
         }
     }
@@ -608,9 +624,72 @@ private fun MoveSheet(ui: Ui, o: Over.Move) {
 private fun FillSheet(ui: Ui, o: Over.Fill) {
     val store = ui.store
     val menu = { ui.over = Over.Search }
-    Sheet(ui, "Apps in ${o.area.label}", true, menu) {
+    Sheet(ui, "Apps in ${store.cubeName(o.cube)}", true, menu) {
         BackHandler { menu() }
-        PickApps(ui, { if (it == 0) "Mindestens eine App wählen" else if (it == 1) "Fertig, 1 App" else "Fertig, $it Apps" }, remember { store.cubes().firstOrNull { it.first == o.area }?.second.orEmpty().map { it.key }.toSet() }, { it.key !in store.hidden }) { l -> store.fill(o.area, l.toSet()); menu() }
+        PickApps(ui, { if (it == 0) if (store.isOwn(o.cube)) "Leer lassen" else "Mindestens eine App wählen" else if (it == 1) "Fertig, 1 App" else "Fertig, $it Apps" }, remember { store.cubes().firstOrNull { it.first == o.cube }?.second.orEmpty().map { it.key }.toSet() }, { it.key !in store.hidden }) { l -> store.fill(o.cube, l.toSet()); menu() }
+    }
+}
+
+/** Einen Würfel anlegen, umbenennen oder löschen. */
+@Composable
+private fun CubeSheet(ui: Ui, o: Over.Cube) {
+    val store = ui.store
+    val close = { ui.over = if (o.back) Over.Arrange else Over.Search }
+    val app = o.key?.let { store.app(it) }
+    var t by remember { mutableStateOf(o.id?.let { store.cubeName(it) }.orEmpty()) }
+    var sure by remember { mutableStateOf(false) }
+    val usual = Area.entries.firstOrNull { it.name == o.id }?.label ?: if (o.id == OFTEN) "Oft benutzt" else null
+    fun save() {
+        if (o.id != null) { store.nameCube(o.id, if (t.trim() == usual) "" else t); close() }
+        else { val id = store.newCube(t); if (app != null) { store.place(app.key, id); ui.toast = "Liegt jetzt in ${store.cubeName(id)}"; close() } else ui.over = Over.Fill(id) }
+    }
+    Sheet(ui, if (o.id == null) "Neuer Würfel" else "Würfel bearbeiten", close = close) {
+        BackHandler { close() }
+        Field(t, usual ?: "Name, zum Beispiel Schule", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), glyph = "pencil-simple", action = ImeAction.Done, onGo = ::save) { t = it }
+        Button(if (o.id != null) "Speichern" else if (app != null) "Anlegen" else "Weiter zu den Apps", true, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) { save() }
+        if (o.id != null && o.id != OFTEN) Button("Apps wählen", false, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) { store.nameCube(o.id, if (t.trim() == usual) "" else t); ui.over = Over.Fill(o.id) }
+        if (o.id != null && store.isOwn(o.id)) Button(if (sure) "Wirklich löschen? Die Apps bleiben" else "Würfel löschen", false, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) { if (sure) { store.dropCube(o.id); ui.toast = "Würfel gelöscht"; close() } else sure = true }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** Reihenfolge der Würfel. Ziehen am Griff verschiebt eine Zeile, die anderen rücken weich nach. */
+@Composable
+private fun ArrangeSheet(ui: Ui) {
+    val store = ui.store
+    val menu = { ui.over = Over.Search }
+    val rows = remember { store.tiles().map { Triple(it.first, store.cubeName(it.first), it.second.size) } }
+    var order by remember { mutableStateOf(rows.map { it.first }) }
+    var held by remember { mutableStateOf<String?>(null) }
+    var pull by remember { mutableFloatStateOf(0f) }
+    val high = with(LocalDensity.current) { 60.dp.toPx() }
+    fun put(id: String, to: Int) { val n = to.coerceIn(0, order.lastIndex); if (order.indexOf(id) != n) { order = (order - id).toMutableList().apply { add(n, id) }; ui.buzz(android.view.HapticFeedbackConstants.CLOCK_TICK) } }
+    Sheet(ui, "Würfel anordnen", close = menu) {
+        BackHandler { menu() }
+        T("Zieh am Griff rechts. Tipp auf einen Würfel, um ihn zu bearbeiten.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, bottom = 8.dp), color = Soft, lines = 2, system = true)
+        Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth().height(60.dp * rows.size)) {
+                for ((id, name, count) in rows) key(id) {
+                    val up = held == id
+                    val y by animateFloatAsState(if (up) pull else order.indexOf(id) * high, if (up) snap() else tween(200), label = "zeile")
+                    Row(Modifier.zIndex(if (up) 1f else 0f).graphicsLayer { translationY = y }.fillMaxWidth().height(60.dp).background(if (up) Color(0xFF26272C) else Color.Transparent)
+                        .clickable(role = Role.Button) { ui.over = Over.Cube(id, back = true) }.semantics {
+                            customActions = listOf(CustomAccessibilityAction("Nach oben") { put(id, order.indexOf(id) - 1); store.arrangeCubes(order); true }, CustomAccessibilityAction("Nach unten") { put(id, order.indexOf(id) + 1); store.arrangeCubes(order); true })
+                        }.padding(start = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                        T(name, 16.dp, Modifier.weight(1f), w = 500, system = true)
+                        T(if (count == 1) "1 App" else "$count Apps", 13.dp, color = Mute, system = true)
+                        Column(Modifier.size(64.dp, 60.dp).pointerInput(id) {
+                            detectVerticalDragGestures(onDragStart = { pull = order.indexOf(id) * high; held = id }, onDragEnd = { held = null; store.arrangeCubes(order) }, onDragCancel = { held = null; store.arrangeCubes(order) }) { c, d ->
+                                c.consume()
+                                pull = (pull + d).coerceIn(0f, order.lastIndex * high)
+                                put(id, (pull / high).roundToInt())
+                            }
+                        }, Arrangement.spacedBy(5.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) { repeat(2) { Box(Modifier.size(20.dp, 2.dp).background(Soft, CircleShape)) } }
+                    }
+                }
+            }
+        }
+        Button("Neuer Würfel", false, Modifier.fillMaxWidth().padding(16.dp)) { ui.over = Over.Cube(null) }
     }
 }
 
@@ -642,6 +721,72 @@ private fun ResizeBar(ui: Ui, geo: Geo, o: Over.Resize) {
             step("Breite", i.w) { set(it, i.h) }
             step("Höhe", i.h) { set(i.w, it) }
             Button("Fertig", true) { ui.over = null }
+        }
+    }
+}
+
+/** Regler von 0 bis 1 mit Namen und Wert darüber. */
+@Composable
+private fun Slide(name: String, text: String, value: Float, onChange: (Float) -> Unit) {
+    val set by rememberUpdatedState(onChange)
+    Row(Modifier.padding(start = 22.dp, end = 22.dp, top = 14.dp)) { T(name, 16.dp, Modifier.weight(1f), system = true); T(text, 16.dp, w = 500, system = true) }
+    Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp).semantics {
+        contentDescription = name
+        stateDescription = text
+        progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
+        setProgress { set(it.coerceIn(0f, 1f)); true }
+    }.pointerInput(Unit) { detectTapGestures { set((it.x / size.width).coerceIn(0f, 1f)) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> set((c.position.x / size.width).coerceIn(0f, 1f)) } }, Alignment.CenterStart) {
+        Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0x24FFFFFF), CircleShape))
+        Box(Modifier.fillMaxWidth(value.coerceAtLeast(.08f)), Alignment.CenterEnd) { Box(Modifier.fillMaxWidth().height(4.dp).background(Mute, CircleShape)); Box(Modifier.size(22.dp).background(Color(0xFFD5D8DC), CircleShape)) }
+    }
+}
+
+/** Glas-Uhr anpassen. Der Start bleibt scharf, damit man jede Änderung sofort an der echten Uhr sieht. */
+@Composable
+private fun TunePanel(ui: Ui, geo: Geo, o: Over.Tune) {
+    val store = ui.store
+    val i = store.items.firstOrNull { it.id == o.id && it.key == Own.TALL.name }
+    if (i == null) { LaunchedEffect(Unit) { ui.over = null }; return }
+    val r = geo.rect(i)
+    val look = ClockLook.of(i.glyph)
+    val high = look.fit(r.width, r.height)
+    var full by remember { mutableStateOf(false) }
+    /** Belegt so viele Reihen, wie die Uhr braucht. Ist darunter etwas im Weg, bleibt sie so hoch, wie es geht. */
+    fun shape(size: Float, ratio: Float, w: Int = i.w): Boolean {
+        val l = look.copy(size = size, high = ratio)
+        val room = { h: Int -> geo.rect(i.copy(w = w, h = h)) }
+        val need = l.top(room(2).width) + ratio * l.digit(room(2).width)
+        val want = (2..ROWS).firstOrNull { room(it).height >= need - 1 } ?: ROWS
+        // Wird sie am rechten Rand breiter, rückt sie nach links
+        val (h, c) = (want downTo 2).firstNotNullOfOrNull { n -> (minOf(i.c, COLS - w) downTo 0).firstOrNull { c -> (w > i.w || c == i.c) && store.items.fits(i.page, i.r, c, w, n, i.id) }?.let { n to it } } ?: return false
+        full = h < want
+        store.replace(i.copy(w = w, h = h, c = c, glyph = l.copy(high = if (full) l.copy(high = ratio).fit(room(h).width, room(h).height).coerceAtLeast(CLOCK_LOW) else ratio).toString()))
+        return true
+    }
+    fun step(v: Float) = (v * 50).roundToInt() / 50f
+    Scrim(ui)
+    val a by appear()
+    // Das Feld liegt dort, wo die Uhr nicht ist
+    val low = r.center.y > geo.H * .55f
+    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp), if (low) Alignment.TopCenter else Alignment.BottomCenter) {
+        Column(Modifier.graphicsLayer { translationY = (1 - a) * (if (low) -60 else 60).dp.toPx(); alpha = a }.fillMaxWidth().clip(RoundedCornerShape(30.dp)).background(Color(0xFF131316)).pointerInput(Unit) { detectTapGestures { } }.padding(top = 4.dp, bottom = 12.dp)) {
+            Slide("Größe", "${(look.size * 100).roundToInt()} %", (look.size - .5f) * 2) { shape(.5f + step(it) / 2, high.coerceIn(CLOCK_LOW, CLOCK_HIGH)) }
+            val part = ((high - CLOCK_LOW) / (CLOCK_HIGH - CLOCK_LOW)).coerceIn(0f, 1f)
+            Slide("Höhe", "${(part * 100).roundToInt()} %", part) { shape(look.size, CLOCK_LOW + step(it) * (CLOCK_HIGH - CLOCK_LOW)) }
+            Slide("Glasstärke", if (look.glass < .02f) "Klar" else if (look.glass > .98f) "Milchig" else "${(look.glass * 100).roundToInt()} %", look.glass) { store.replace(i.copy(glyph = look.copy(glass = step(it)).toString())) }
+            // Weniger Spalten machen neben der Uhr Platz für Apps
+            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                T("Spalten", 16.dp, Modifier.weight(1f), system = true)
+                fun wide(w: Int) { if (w in 2..COLS && !shape(look.size, high.coerceIn(CLOCK_LOW, CLOCK_HIGH), w)) ui.toast = "Neben der Uhr ist kein Platz" }
+                Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { wide(i.w - 1) }.semantics { contentDescription = "Weniger Spalten" }, Alignment.Center) { Glyph("minus-circle", 24.dp, color = if (i.w > 2) Color.White else Faint) }
+                T("${i.w}", 16.dp, w = 500, system = true)
+                Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { wide(i.w + 1) }.semantics { contentDescription = "Mehr Spalten" }, Alignment.Center) { Glyph("plus-circle", 24.dp, color = if (i.w < COLS) Color.White else Faint) }
+            }
+            if (full) T("Mehr geht nur mit freiem Platz unter der Uhr.", 13.dp, Modifier.padding(horizontal = 22.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = Soft, lines = 2, system = true)
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), Arrangement.spacedBy(8.dp)) {
+                Button("Zurücksetzen", false, Modifier.weight(1f)) { full = false; store.replace(i.copy(glyph = "", h = (3 downTo 2).firstOrNull { store.items.fits(i.page, i.r, i.c, i.w, it, i.id) } ?: i.h)) }
+                Button("Fertig", true, Modifier.weight(1f)) { ui.over = null }
+            }
         }
     }
 }
@@ -707,15 +852,7 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
         Spacer(Modifier.height(10.dp))
         Line("mountains", "Uhr hinter dem Motiv", "Berge oder Palmen stehen vor der Glas-Uhr, wenn es zum Bild passt", end = { Switch(store.depth) }) { store.changeDepth(!store.depth) }
         Line("lock-simple", "Auf den Sperrbildschirm legen", "Ersetzt dort dein jetziges Bild") { store.lockWall(page ?: ui.page) { ok -> ui.toast = if (ok) "Liegt jetzt auf dem Sperrbildschirm" else "Das hat nicht geklappt" } }
-        Row(Modifier.padding(start = 22.dp, end = 22.dp, top = 14.dp)) { T("Glas-Durchsichtigkeit", 16.dp, Modifier.weight(1f), system = true); T("${(store.clear * 100).roundToInt()} %", 16.dp, w = 500, system = true) }
-        Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp).semantics {
-            contentDescription = "Durchsichtigkeit"
-            progressBarRangeInfo = ProgressBarRangeInfo(store.clear, 0f..1f)
-            setProgress { store.changeClear(it.coerceIn(0f, 1f)); true }
-        }.pointerInput(Unit) { detectTapGestures { store.changeClear((it.x / size.width).coerceIn(0f, 1f)) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> store.changeClear((c.position.x / size.width).coerceIn(0f, 1f)) } }, Alignment.CenterStart) {
-            Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0x24FFFFFF), CircleShape))
-            Box(Modifier.fillMaxWidth(store.clear.coerceAtLeast(.08f)), Alignment.CenterEnd) { Box(Modifier.fillMaxWidth().height(4.dp).background(Mute, CircleShape)); Box(Modifier.size(22.dp).background(Color(0xFFD5D8DC), CircleShape)) }
-        }
+        Slide("Glas-Durchsichtigkeit", "${(store.clear * 100).roundToInt()} %", store.clear) { store.changeClear(it) }
         Head("Leiste unten")
         for (p in 0 until store.pages) Line(if (store.dockOn(p)) "eye" else "eye-slash", "Auf Seite ${p + 1} zeigen", end = { Switch(store.dockOn(p)) }) { store.showDock(p, !store.dockOn(p)) }
         Head("Start")

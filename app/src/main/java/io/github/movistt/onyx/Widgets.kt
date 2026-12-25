@@ -72,12 +72,12 @@ fun Loose(img: ImageBitmap?, title: String, sub: String?, h: Dp) = Row(verticalA
 
 /** Inhalt eines eigenen Widgets. w und h sind die Außenmaße. */
 @Composable
-fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String = "", onAccess: () -> Unit = {}) {
+fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String = "", look: ClockLook = ClockLook(), onAccess: () -> Unit = {}) {
     val q = min(w, h)
     val now = store.now
     Box(Modifier.size(w, h)) {
         when (type) {
-            Own.TALL -> T(now.de("EEEE, d. MMMM"), w * .055f, Modifier.align(Alignment.TopCenter), w = 500, color = Color(0xE6FFFFFF), shadow = true)
+            Own.TALL -> T(now.de("EEEE, d. MMMM"), w * .055f * look.date(), Modifier.align(Alignment.TopCenter), w = 500, color = Color(0xE6FFFFFF), shadow = true)
             Own.ROUND -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
                 T(now.de("EEEE, d. MMMM"), min(h * .11f, w * .082f), Modifier.padding(bottom = h * .02f), w = 500, color = Color(0xF2FFFFFF), shadow = true)
                 BigTime(now.de("HH:mm"), min(h * .62f, w * .325f))

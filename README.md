@@ -15,7 +15,8 @@ Onyx braucht Android 12 oder neuer. Updates holst du später in den Onyx-Einstel
 ## Bedienung
 
 - **Nach oben wischen:** App-Menü mit Bereichen, Suche, Rechner, Einstellungen, Websuche. Runterwischen schließt es wieder
-- **Würfel im App-Menü:** öffnen und auf das Plus tippen, um Apps einzufügen. Oder eine App halten und „Würfel wechseln“ wählen
+- **Würfel im App-Menü:** öffnen und auf das Plus tippen, um Apps einzufügen. Oder eine App halten und „Würfel wechseln“ wählen. Ganz unten legst du eigene Würfel an und änderst die Reihenfolge
+- **Glas-Uhr halten:** „Uhr anpassen“ ändert Größe, Höhe und Glasstärke
 - **Nach unten wischen:** Benachrichtigungen
 - **Freie Stelle oder Widget halten:** Apps und Widgets hinzufügen, Hintergrund, Einstellungen
 - **App halten:** Menü. Das Plus neben einer App-Funktion legt sie als Widget auf den Start. Weiterziehen verschiebt sie, auf einer anderen App entsteht ein Ordner

@@ -195,17 +195,47 @@ class Store(val ctx: Context) {
         return (seen.filter { uses(it) > 0 }.sortedByDescending { uses(it) } + onHome.mapNotNull { app(it) }.filter { it.key !in hidden }).distinct().take(12)
     }
     fun count(key: String) { counts = counts + (key to ((counts[key]?.toIntOrNull() ?: 0) + 1).toString()); saveMap("counts", counts) }
-    fun areaOf(a: AppInfo) = Area.entries.firstOrNull { it.name == picks[a.key] } ?: a.area
+    /** Selbst vergebene Namen der Würfel. Was mit „own“ beginnt, ist ein selbst angelegter. */
+    var cubeNames by mutableStateOf(readMap("cubeNames")); private set
+    private val ownCubes get() = cubeNames.keys.filter { isOwn(it) }
+    /** Alle Würfel der Reihe nach, auch die gerade leeren. */
+    var cubeOrder by mutableStateOf(prefs.getString("cubeOrder", "")!!.split(',').filter { it in CUBES || it in cubeNames }.let { l -> l + (CUBES + ownCubes).filter { it !in l } }); private set
+    fun isOwn(id: String) = id.startsWith("own")
+    fun cubeName(id: String) = cubeNames[id] ?: if (id == OFTEN) "Oft benutzt" else Area.entries.firstOrNull { it.name == id }?.label ?: "Würfel"
+    private fun keepOrder(l: List<String>) { cubeOrder = l; prefs.edit().putString("cubeOrder", l.joinToString(",")).apply() }
+
+    private fun cubeOf(a: AppInfo) = picks[a.key]?.takeIf { it in cubeOrder } ?: a.area.name
     /** Alle Würfel mit ihren Apps. Selbst befüllte bleiben auch mit einer einzigen App stehen. */
-    fun cubes(): List<Pair<Area, List<AppInfo>>> = apps.filter { it.key !in hidden }.let { l -> areas(l, l.filter { it.key in picks }.map { areaOf(it) }.toSet()) { areaOf(it) } }
+    fun cubes(): List<Pair<String, List<AppInfo>>> = apps.filter { it.key !in hidden }.let { l -> cubes(l, cubeOrder, l.filter { it.key in picks }.map { cubeOf(it) }.toSet(), ownCubes) { cubeOf(it) } }
+    /** Dasselbe samt „Oft benutzt“, so wie das App-Menü sie zeigt. */
+    fun tiles(): List<Pair<String, List<AppInfo>>> = (listOf(OFTEN to often()).filter { it.second.isNotEmpty() } + cubes()).sortedBy { cubeOrder.indexOf(it.first) }
     /** Legt eine App in einen Würfel, null sortiert sie wieder automatisch ein. */
-    fun place(key: String, area: Area?) { picks = if (area == null) picks - key else picks + (key to area.name); saveMap("areas", picks) }
+    fun place(key: String, cube: String?) { picks = if (cube == null) picks - key else picks + (key to cube); saveMap("areas", picks) }
     /** Füllt einen Würfel mit genau diesen Apps. Abgewählte gehen an ihren üblichen Platz zurück oder zu „Weitere“. */
-    fun fill(area: Area, keys: Set<String>) {
-        val had = cubes().firstOrNull { it.first == area }?.second.orEmpty().map { it.key }.toSet()
-        for (k in keys - had) place(k, area)
-        for (k in had - keys) app(k)?.let { place(k, if (it.area == area) Area.MORE else null) }
+    fun fill(cube: String, keys: Set<String>) {
+        val had = cubes().firstOrNull { it.first == cube }?.second.orEmpty().map { it.key }.toSet()
+        for (k in keys - had) place(k, cube)
+        for (k in had - keys) app(k)?.let { place(k, if (it.area.name == cube) Area.MORE.name else null) }
     }
+    /** Neuer Würfel, gleich vorn nach „Oft benutzt“. Gibt seine Kennung zurück. */
+    fun newCube(name: String): String {
+        val id = "own${System.currentTimeMillis()}"
+        cubeNames = cubeNames + (id to name.trim().ifEmpty { "Neuer Würfel" })
+        saveMap("cubeNames", cubeNames)
+        val at = if (cubeOrder.first() == OFTEN) 1 else 0
+        keepOrder(cubeOrder.take(at) + id + cubeOrder.drop(at))
+        return id
+    }
+    /** Leer heißt: wieder der übliche Name, ein eigener Würfel behält dann seinen. */
+    fun nameCube(id: String, name: String) { cubeNames = if (name.isNotBlank()) cubeNames + (id to name.trim()) else if (isOwn(id)) cubeNames else cubeNames - id; saveMap("cubeNames", cubeNames) }
+    /** Löscht einen eigenen Würfel. Seine Apps sortiert Onyx wieder automatisch ein. */
+    fun dropCube(id: String) {
+        if (!isOwn(id)) return
+        picks = picks.filterValues { it != id }; saveMap("areas", picks)
+        cubeNames = cubeNames - id; saveMap("cubeNames", cubeNames)
+        keepOrder(cubeOrder - id)
+    }
+    fun arrangeCubes(shown: List<String>) = keepOrder(arrange(cubeOrder, shown))
 
     fun rename(key: String, n: String) { names = if (n.isBlank()) names - key else names + (key to n.trim()); saveMap("names", names) }
     fun setGlyph(key: String, g: String?) { glyphs = if (g == null) glyphs - key else glyphs + (key to g); saveMap("glyphs", glyphs); icons.remove(key); iconTick++ }

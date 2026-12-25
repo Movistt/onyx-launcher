@@ -105,15 +105,33 @@ class LogicTest {
         assertEquals(Area.PHONE, areaOf("com.nothing.camera", -1))
         assertEquals(Area.MONEY, areaOf("de.meinebank.app", -1))
         // Bereiche mit nur einer App landen bei „Weitere“, und keine App geht verloren
-        val l = areas(listOf("com.discord", "com.whatsapp", "com.waze", "foo.bar")) { areaOf(it, -1) }
-        assertEquals(listOf(Area.SOCIAL to listOf("com.discord", "com.whatsapp"), Area.MORE to listOf("com.waze", "foo.bar")), l)
+        val l = cubes(listOf("com.discord", "com.whatsapp", "com.waze", "foo.bar")) { areaOf(it, -1).name }
+        assertEquals(listOf("SOCIAL" to listOf("com.discord", "com.whatsapp"), "MORE" to listOf("com.waze", "foo.bar")), l)
     }
     @Test fun wischrichtung() {
         assertTrue(steep(0f, -50f)); assertTrue(steep(40f, -40f)); assertTrue(steep(-60f, -40f))
         assertFalse(steep(50f, 0f)); assertFalse(steep(-60f, 30f))
     }
     @Test fun selbstBefuellt() {
-        val l = areas(listOf("com.discord", "com.whatsapp", "com.waze"), setOf(Area.TRAVEL)) { areaOf(it, -1) }
-        assertEquals(listOf(Area.SOCIAL to listOf("com.discord", "com.whatsapp"), Area.TRAVEL to listOf("com.waze")), l)
+        val l = cubes(listOf("com.discord", "com.whatsapp", "com.waze"), keep = setOf("TRAVEL")) { areaOf(it, -1).name }
+        assertEquals(listOf("SOCIAL" to listOf("com.discord", "com.whatsapp"), "TRAVEL" to listOf("com.waze")), l)
+    }
+    @Test fun eigeneWuerfel() {
+        val at = mapOf("a" to "own1", "b" to "SOCIAL", "c" to "SOCIAL", "d" to "MONEY")
+        // Eigene stehen auch leer oder mit einer App da, und die Reihenfolge gilt für alle, auch für „Weitere“
+        assertEquals(listOf("MORE" to listOf("d"), "own2" to emptyList(), "SOCIAL" to listOf("b", "c"), "own1" to listOf("a")),
+            cubes(at.keys.toList(), listOf("MORE", "own2", "MONEY", "SOCIAL", "own1"), own = listOf("own1", "own2")) { at.getValue(it) })
+        // Unsichtbare (hier B und D) behalten beim Umsortieren ihren Platz
+        assertEquals(listOf("E", "B", "A", "D", "C"), arrange(listOf("A", "B", "C", "D", "E"), listOf("E", "A", "C")))
+    }
+    @Test fun uhrAnpassen() {
+        val l = ClockLook(.8f, 3.2f, .1f)
+        assertEquals(l, ClockLook.of(l.toString()))
+        assertEquals(ClockLook(), ClockLook.of(""))
+        assertEquals(ClockLook(.5f, CLOCK_HIGH, 1f), ClockLook.of("0.1;99;7"))
+        // Ohne eigene Höhe füllt die Uhr ihr Feld, mit eigener nie mehr als das Feld
+        assertEquals((700f - ClockLook().top(980f)) / ClockLook().digit(980f), ClockLook().fit(980f, 700f), .001f)
+        assertEquals(3.2f, l.fit(980f, 900f), .001f)
+        assertTrue(l.top(980f) + l.fit(980f, 400f) * l.digit(980f) <= 400.1f)
     }
 }

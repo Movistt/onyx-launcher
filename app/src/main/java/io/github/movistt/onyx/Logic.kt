@@ -149,12 +149,39 @@ fun areaOf(pkg: String, category: Int): Area = AREAS[pkg] ?: when (category) {
     }
 }
 
-/** Füllt die Bereiche. Bereiche mit nur einer App wandern zu „Weitere“, das immer am Ende steht, außer sie stehen in [keep]. */
-fun <A> areas(apps: List<A>, keep: Set<Area> = emptySet(), of: (A) -> Area): List<Pair<Area, List<A>>> {
-    val big = apps.groupBy(of).filter { (it.value.size > 1 || it.key in keep) && it.key != Area.MORE }
+/** Der Würfel mit den oft benutzten Apps. Er füllt sich selbst. */
+const val OFTEN = "OFT"
+/** Reihenfolge der Würfel, solange niemand sie ändert. */
+val CUBES = listOf(OFTEN) + Area.entries.map { it.name }
+
+/**
+ * Verteilt Apps auf Würfel und stellt sie in die Reihenfolge [order]. Mit nur einer App wandert ein Würfel zu „Weitere“, außer er steht in [keep].
+ * Selbst angelegte ([own]) bleiben auch leer stehen.
+ */
+fun <A> cubes(apps: List<A>, order: List<String> = CUBES, keep: Set<String> = emptySet(), own: Collection<String> = emptySet(), of: (A) -> String): List<Pair<String, List<A>>> {
+    val more = Area.MORE.name
+    val big = apps.groupBy(of).filter { (it.value.size > 1 || it.key in keep || it.key in own) && it.key != more }
     val rest = apps.filter { of(it) !in big }
-    return Area.entries.mapNotNull { a -> big[a]?.let { a to it } } + if (rest.isEmpty()) emptyList() else listOf(Area.MORE to rest)
+    val all = own.associateWith { emptyList<A>() } + big + if (rest.isEmpty()) emptyMap() else mapOf(more to rest)
+    return order.mapNotNull { id -> all[id]?.let { id to it } }
 }
+
+/** Übernimmt die neue Reihenfolge der sichtbaren Würfel. Die gerade unsichtbaren behalten ihren Platz. */
+fun arrange(full: List<String>, shown: List<String>): List<String> { val next = shown.iterator(); val set = shown.toSet(); return full.map { if (it in set) next.next() else it } }
+
+/**
+ * So sieht eine Glas-Uhr aus. size ist die Breite im Verhältnis zum Widget, high die Höhe einer Ziffer im Verhältnis zu ihrer Breite
+ * (0 = so hoch, wie Platz ist), glass geht von klar bis milchig.
+ */
+data class ClockLook(val size: Float = 1f, val high: Float = 0f, val glass: Float = .5f) {
+    override fun toString() = "$size;$high;$glass"
+    companion object {
+        /** Liest, was toString geschrieben hat. Alles andere ergibt die normale Uhr. */
+        fun of(s: String): ClockLook = s.split(';').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 3 }?.let { (a, b, c) -> ClockLook(a.coerceIn(.5f, 1f), if (b <= 0) 0f else b.coerceIn(CLOCK_LOW, CLOCK_HIGH), c.coerceIn(0f, 1f)) } ?: ClockLook()
+    }
+}
+const val CLOCK_LOW = 2f
+const val CLOCK_HIGH = 4.8f
 
 /** Ist eine Wischbewegung eher senkrecht gemeint? Der Daumen wischt im Bogen, deshalb zählt auch deutlich schräg noch dazu. */
 fun steep(x: Float, y: Float) = kotlin.math.abs(y) > kotlin.math.abs(x) * .6f

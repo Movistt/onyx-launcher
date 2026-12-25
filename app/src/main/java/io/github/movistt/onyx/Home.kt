@@ -66,7 +66,12 @@ sealed interface Over {
     /** Einen Würfel für eine App wählen. */
     data class Move(val key: String) : Over
     /** Apps für einen Würfel wählen. */
-    data class Fill(val area: Area) : Over
+    data class Fill(val cube: String) : Over
+    /** Einen Würfel benennen oder löschen. Ohne id entsteht ein neuer, mit key gleich mit dieser App. back = zurück zum Anordnen. */
+    data class Cube(val id: String?, val key: String? = null, val back: Boolean = false) : Over
+    data object Arrange : Over
+    /** Die Glas-Uhr anpassen, dabei bleibt der Start scharf zu sehen. */
+    data class Tune(val id: Long) : Over
     data object Options : Over
     data object AddApps : Over
     data object HiddenApps : Over
@@ -141,7 +146,7 @@ fun HomeScreen(ui: Ui) {
         SideEffect { ui.geo = geo }
         LaunchedEffect(W, H) { store.screen(W.toInt(), H.toInt()) }
         // Als Zustand weitergereicht und erst beim Zeichnen gelesen, sonst baut sich der Start in jedem Bild der Animation neu auf
-        val blur = animateFloatAsState(if (ui.over != null && ui.over !is Over.Resize) 1f else 0f, tween(260), label = "blur")
+        val blur = animateFloatAsState(if (ui.over != null && ui.over !is Over.Resize && ui.over !is Over.Tune) 1f else 0f, tween(260), label = "blur")
         val px = { v: Float -> with(density) { v.toDp() } }
 
         fun rain(row: Int, col: Int): Pair<Float, Float> {
@@ -255,9 +260,10 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
     val h = with(d) { r.height.toDp() }
     if (i.kind == Kind.OWN) {
         val type = Own.valueOf(i.key)
+        val look = remember(i.glyph) { ClockLook.of(i.glyph) }
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }

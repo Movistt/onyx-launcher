@@ -14,7 +14,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -44,16 +46,25 @@ const val TALL_TOP = .108f
  */
 private class Strokes(val lines: List<Path>, val width: Float, val dots: List<Offset>, val dot: Float, val bottom: Float)
 
-private fun strokes(text: String, w: Float, h: Float): Strokes {
-    val top = w * TALL_TOP
+/** Das Datum schrumpft mit einer kleinen Uhr nur bis hierhin mit, damit es lesbar bleibt. */
+fun ClockLook.date() = max(size, .75f)
+fun ClockLook.top(w: Float) = w * TALL_TOP * date()
+/** Breite einer Ziffer bei dieser Breite des Widgets. */
+fun ClockLook.digit(w: Float) = w * size * .201f
+/** Höhe einer Ziffer im Verhältnis zu ihrer Breite, so wie sie in dieses Feld passt. */
+fun ClockLook.fit(w: Float, h: Float) = min((h - top(w)) / digit(w), if (high > 0) high else 3.65f)
+
+private fun strokes(text: String, full: Float, h: Float, look: ClockLook): Strokes {
+    val w = full * look.size
+    val top = look.top(full)
     val colon = w * .062f
     val gap = w * .026f
-    val dw = (w * .97f - colon - gap * 4) / 4
+    val dw = look.digit(full)
     val s = dw * .33f
-    val high = min(h - top, dw * 3.65f)
+    val high = dw * look.fit(full, h)
     val lines = mutableListOf<Path>()
     val dots = mutableListOf<Offset>()
-    var x = w * .015f
+    var x = (full - w) / 2 + w * .015f
     for (ch in text) {
         if (ch == ':') { for (y in listOf(.35f, .65f)) dots += Offset(x + colon / 2, top + high * y); x += colon + gap }
         else { lines += Path().also { digit(it, ch, x + s / 2, top + s / 2, x + dw - s / 2, top + high - s / 2) }; x += dw + gap }
@@ -93,9 +104,10 @@ class ClockPic(val glass: Bitmap, val cut: Bitmap?, val x: Float, val y: Float)
  * Rechnet die Glas-Uhr einmal Bildpunkt für Bildpunkt aus. Weil der Abstand zur Mittellinie genau bekannt ist, sind Rand und
  * Lichtkante ohne Stufen. Danach wird nur noch ein Bild gezeichnet, das kostet beim Wischen und bei Animationen nichts.
  */
-fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: Float, depth: Boolean): ClockPic {
-    val k = strokes(time, w, h)
-    val y0 = w * TALL_TOP
+fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: Float, depth: Boolean, look: ClockLook = ClockLook()): ClockPic {
+    val k = strokes(time, w, h, look)
+    val y0 = look.top(w)
+    val side = w * (1 - look.size) / 2
     val pad = ceil(30 * dp).toInt()
     val ox = -pad
     val oy = floor(y0).toInt() - pad
@@ -160,7 +172,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
         if (wall != null) {
             translate(-spot.x - ox, -spot.y - oy)
             drawBitmap(wall.sharp.asAndroidBitmap(), 0f, 0f, null)
-            drawBitmap(wall.blur, Matrix().apply { setScale(wall.w / wall.blur.width.toFloat(), wall.h / wall.blur.height.toFloat()) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 185 })
+            drawBitmap(wall.blur, Matrix().apply { setScale(wall.w / wall.blur.width.toFloat(), wall.h / wall.blur.height.toFloat()) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = (115 + 140 * look.glass).roundToInt() })
         }
     }
     val bg = IntArray(bw * bh).also { back.getPixels(it, 0, bw, 0, 0, bw, bh) }
@@ -200,7 +212,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
             val by = soft(gy)
             val steep = soft(slope)
             val s = -r * 1.1f * steep
-            val veil = .34f - .10f * ((y + oy - y0) / (k.bottom - y0)).coerceIn(0f, 1f)
+            val veil = .10f + .48f * look.glass - min(.10f, .20f * look.glass) * ((y + oy - y0) / (k.bottom - y0)).coerceIn(0f, 1f)
             val light = nx[i] * -.5f + ny[i] * -.866f
             val up = max(light, 0f)
             val down = max(-light, 0f)
@@ -220,7 +232,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
     pic.prepareToDraw()
 
     // ---------- Dasselbe mit dem Motiv davor. Dessen Schablone ist klein, deshalb wird ihre Kante hier glatt nachgezogen
-    val front = wall?.front?.takeIf { depth && wall.covers(spot.x, spot.y + y0, spot.x + w, spot.y + h) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat())
+    val front = wall?.front?.takeIf { depth && wall.covers(spot.x + side, spot.y + y0, spot.x + w - side, spot.y + k.bottom) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat())
     val mask = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     Canvas(mask).drawBitmap(front, Matrix().apply { setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat()); postTranslate(-spot.x - ox, -spot.y - oy) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt() })
     val px = IntArray(bw * bh).also { mask.getPixels(it, 0, bw, 0, 0, bw, bh) }
@@ -252,11 +264,14 @@ private fun soften(a: FloatArray, w: Int, h: Int): FloatArray {
     return a
 }
 
+/** Alles, wovon das Bild der Uhr abhängt. */
+private data class Order(val time: String, val wall: Wall?, val spot: Offset, val depth: Boolean, val size: IntSize, val look: ClockLook)
+
 /** Die letzten Uhren, damit Menü und Ziehen sofort ein Bild haben. */
 private object Baked {
-    private var last = listOf<Pair<List<Any?>, ClockPic>>()
-    @Synchronized fun get(k: List<Any?>) = last.firstOrNull { it.first == k }?.second
-    @Synchronized fun put(k: List<Any?>, p: ClockPic) { last = (listOf(k to p) + last.filter { it.first != k }).take(3) }
+    private var last = listOf<Pair<Order, ClockPic>>()
+    @Synchronized fun get(k: Order) = last.firstOrNull { it.first == k }?.second
+    @Synchronized fun put(k: Order, p: ClockPic) { last = (listOf(k to p) + last.filter { it.first != k }).take(3) }
 }
 
 /**
@@ -264,15 +279,19 @@ private object Baked {
  * mit dem Hintergrund und nicht mit der Uhr. Ohne at gibt es kein Motiv davor.
  */
 @Composable
-fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?): Modifier {
+fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook()): Modifier {
     val dp = LocalDensity.current.density
     var size by remember { mutableStateOf(IntSize.Zero) }
-    // Bis die neue Minute fertig ist, bleibt die alte stehen. Bei neuem Hintergrund oder Platz passt das alte Bild nicht mehr
-    val place = listOf(wall, spot, depth, size)
-    var last by remember { mutableStateOf<Pair<List<Any?>, ClockPic>?>(null) }
-    val pic = last?.takeIf { it.first == place }?.second ?: Baked.get(place + time)
-    LaunchedEffect(place, time) {
-        if (size.width > 0 && size.height > 0 && (wall != null || at == null)) last = place to (Baked.get(place + time) ?: withContext(Dispatchers.Default) { bakeClock(time, wall, spot, size.width.toFloat(), size.height.toFloat(), dp, depth) }.also { Baked.put(place + time, it) })
+    val order = Order(time, wall, spot, depth, size, look)
+    val newest by rememberUpdatedState(order)
+    var last by remember { mutableStateOf<Pair<Order, ClockPic>?>(null) }
+    // Bis das neue Bild fertig ist, bleibt das alte stehen, auch beim Anpassen. Bei neuem Hintergrund oder Platz passt es nicht mehr
+    val pic = Baked.get(order) ?: last?.takeIf { (o) -> o.wall === wall && o.spot == spot && o.depth == depth }?.second
+    // Eins nach dem anderen: Während eine Uhr rechnet, zählt danach nur der neueste Wunsch. So staut sich am Regler nichts
+    LaunchedEffect(Unit) {
+        snapshotFlow { newest }.collect { o ->
+            if (o.size.width > 0 && o.size.height > 0 && (o.wall != null || at == null)) last = o to (Baked.get(o) ?: withContext(Dispatchers.Default) { bakeClock(o.time, o.wall, o.spot, o.size.width.toFloat(), o.size.height.toFloat(), dp, o.depth, o.look) }.also { Baked.put(o, it) })
+        }
     }
     val cut = remember { Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt(); xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) } }
     val m = remember { Matrix() }
