@@ -84,19 +84,20 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
 
 /**
  * Glas: ab Android 13 als Linse (siehe Lens), wenn radius angegeben ist. Sonst ein unscharfer Ausschnitt des Hintergrunds, darüber ein dunkler Verlauf und eine Haarlinie mit 9 % Weiß.
- * at liefert die Position auf dem Bildschirm. Sie wird erst beim Zeichnen gelesen, damit Wischen nichts neu aufbaut.
+ * at liefert die Position auf dem Bildschirm, next den Hintergrund der Nachbarseite. Beides wird erst beim Zeichnen gelesen, damit Wischen nichts neu aufbaut.
  */
 @Composable
-fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, radius: Float = -1f, at: (() -> Offset)? = null): Modifier {
+fun Modifier.glass(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall? = null, radius: Float = -1f, next: (() -> Next?)? = null, at: (() -> Offset)? = null): Modifier {
     val spot by rememberUpdatedState(at)
+    val other by rememberUpdatedState(next)
     // Gemerkt, damit ein Neuaufbau des Bildschirms nicht jedes Mal alle Glasflächen neu erstellt
-    return then(remember(if (radius >= 0) null else path, top, low, wall, radius, at == null) { pane(path, top, low, wall, radius) { spot } })
+    return then(remember(if (radius >= 0) null else path, top, low, wall, radius, at == null) { pane(path, top, low, wall, radius, { other?.invoke() }) { spot } })
 }
 
-private fun pane(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall?, radius: Float, spot: () -> (() -> Offset)?) = Modifier.drawWithCache {
+private fun pane(path: (Float, Float) -> Path, top: Color, low: Color, wall: Wall?, radius: Float, next: () -> Next?, spot: () -> (() -> Offset)?) = Modifier.drawWithCache {
     if (android.os.Build.VERSION.SDK_INT >= 33 && wall != null && spot() != null && radius >= 0) {
         val lens = Lens(wall, size.width, size.height, radius, density, top.toArgb(), low.toArgb())
-        return@drawWithCache onDrawBehind { lens.draw(drawContext.canvas.nativeCanvas, spot()?.invoke() ?: Offset.Zero) }
+        return@drawWithCache onDrawBehind { lens.draw(drawContext.canvas.nativeCanvas, spot()?.invoke() ?: Offset.Zero, next()) }
     }
     val shape = path(size.width, size.height)
     val fill = Brush.linearGradient(0f to top, .66f to low, start = Offset(size.width * .25f, 0f), end = Offset(size.width * .75f, size.height))

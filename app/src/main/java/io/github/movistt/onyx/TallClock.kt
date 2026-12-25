@@ -97,12 +97,16 @@ private fun digit(p: Path, ch: Char, l: Float, t: Float, r: Float, b: Float) {
     }
 }
 
-/** Die fertig gerechnete Uhr. x und y sind ihr Versatz zum Widget, cut ist dieselbe Uhr mit dem Motiv davor. */
-class ClockPic(val glass: Bitmap, val cut: Bitmap?, val x: Float, val y: Float)
+/**
+ * Die fertig gerechnete Uhr. x und y sind ihr Versatz zum Widget, cut ist dieselbe Uhr mit dem Motiv davor.
+ * lens zeichnet sie in Bewegung, ab Android 13. Gibt es lens und cut, wird glass nie gebraucht und fehlt.
+ */
+class ClockPic(val glass: Bitmap?, val cut: Bitmap?, val x: Float, val y: Float, val lens: ClockLens?)
 
 /**
  * Rechnet die Glas-Uhr einmal Bildpunkt für Bildpunkt aus. Weil der Abstand zur Mittellinie genau bekannt ist, sind Rand und
- * Lichtkante ohne Stufen. Danach wird nur noch ein Bild gezeichnet, das kostet beim Wischen und bei Animationen nichts.
+ * Lichtkante ohne Stufen. In Ruhe wird danach nur noch ein Bild gezeichnet. Beim Wischen steht der Hintergrund, während die Uhr
+ * darüber gleitet, dann rechnet ClockLens den Blick durch das Glas live.
  */
 fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: Float, depth: Boolean, look: ClockLook = ClockLook()): ClockPic {
     val k = strokes(time, w, h, look)
@@ -187,6 +191,8 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
     }
     val out = IntArray(bw * bh).also { pic.getPixels(it, 0, bw, 0, 0, bw, bh) }
 
+    val live = android.os.Build.VERSION.SDK_INT >= 33 && wall != null
+    val edge = if (live) IntArray(bw * bh) else null
     fun pick(x: Float, y: Float, shift: Int): Float {
         val fx = (x - .5f).coerceIn(0f, bw - 1.001f)
         val fy = (y - .5f).coerceIn(0f, bh - 1.001f)
@@ -200,7 +206,8 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
         for (x in 0 until bw) {
             val i = y * bw + x
             val cover = (d[i] + .5f).coerceIn(0f, 1f)
-            if (cover <= 0f) continue
+            val shade = out[i] ushr 24
+            if (cover <= 0f) { edge?.set(i, 0xFF000000.toInt() or (shade shl 8)); continue }
             // Brechung: Am Rand schaut man schräg durch das Glas, die Farben laufen dabei minimal auseinander
             val lx = ((x - 1) / 3f).coerceIn(0f, lw - 1.001f)
             val ly = ((y - 1) / 3f).coerceIn(0f, lh - 1.001f)
@@ -220,9 +227,11 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
             val hair = 1 - e * e * (3 - 2 * e)
             // Breiter Schimmer aus der Wölbung: Ränder heller als die Mitte, dem Licht zugewandt am hellsten
             val rise = bx * -.5f + by * -.866f
-            val add = hair * (.10f + .50f * up * up * up + .20f * down * down * down) + steep * steep * .13f + rise * .09f
+            val shine = hair * (.10f + .50f * up * up * up + .20f * down * down * down)
+            val add = shine + steep * steep * .13f + rise * .09f
             fun tone(f: Float, shift: Int) = ((pick(x + .5f + bx * s * f, y + .5f + by * s * f, shift) * (1 - veil) + veil + add).coerceIn(0f, 1f))
-            val under = (out[i] ushr 24) / 255f * (1 - cover)
+            edge?.set(i, 0xFF000000.toInt() or ((shine.coerceAtMost(1f) * 255 + .5f).toInt() shl 16) or (shade shl 8) or (cover * 255 + .5f).toInt())
+            val under = shade / 255f * (1 - cover)
             val alpha = cover + under
             fun c(v: Float) = (v * cover / alpha * 255 + .5f).toInt()
             out[i] = ((alpha * 255 + .5f).toInt() shl 24) or (c(tone(.94f, 16)) shl 16) or (c(tone(1f, 8)) shl 8) or c(tone(1.06f, 0))
@@ -230,9 +239,14 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
     }
     pic.setPixels(out, 0, bw, 0, 0, bw, bh)
     pic.prepareToDraw()
+    val lens = if (edge != null && android.os.Build.VERSION.SDK_INT >= 33) {
+        fun half(v: Float) = ((v * .5f + .5f).coerceIn(0f, 1f) * 255 + .5f).toInt()
+        val bend = IntArray(lw * lh) { 0xFF000000.toInt() or (half(gx[it]) shl 16) or (half(gy[it]) shl 8) or (slope[it].coerceIn(0f, 1f) * 255 + .5f).toInt() }
+        ClockLens(wall!!, Bitmap.createBitmap(bend, lw, lh, Bitmap.Config.ARGB_8888), Bitmap.createBitmap(edge, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, Offset(ox.toFloat(), oy.toFloat()), r * 1.1f, look.glass, y0, k.bottom)
+    } else null
 
     // ---------- Dasselbe mit dem Motiv davor. Dessen Schablone ist klein, deshalb wird ihre Kante hier glatt nachgezogen
-    val front = wall?.front?.takeIf { depth && wall.covers(spot.x + side, spot.y + y0, spot.x + w - side, spot.y + k.bottom) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat())
+    val front = wall?.front?.takeIf { depth && wall.covers(spot.x + side, spot.y + y0, spot.x + w - side, spot.y + k.bottom) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat(), lens)
     val mask = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     Canvas(mask).drawBitmap(front, Matrix().apply { setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat()); postTranslate(-spot.x - ox, -spot.y - oy) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt() })
     val px = IntArray(bw * bh).also { mask.getPixels(it, 0, bw, 0, 0, bw, bh) }
@@ -242,7 +256,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
         val keep = 1 - ((f[i] - .5f) * 2.2f + .5f).coerceIn(0f, 1f)
         out[i] = (((out[i] ushr 24) * keep + .5f).toInt() shl 24) or (out[i] and 0xFFFFFF)
     }
-    return ClockPic(pic, Bitmap.createBitmap(out, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, ox.toFloat(), oy.toFloat())
+    return ClockPic(pic.takeIf { lens == null }, Bitmap.createBitmap(out, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, ox.toFloat(), oy.toFloat(), lens)
 }
 
 /** Mittelwert über ein Quadrat, laufend gerechnet und damit unabhängig von der Größe gleich schnell. */
@@ -276,10 +290,10 @@ private object Baked {
 
 /**
  * Zeichnet die Glas-Uhr. spot ist ihr fester Platz auf dem Bildschirm, at der gerade sichtbare. Beim Wischen läuft das Motiv
- * mit dem Hintergrund und nicht mit der Uhr. Ohne at gibt es kein Motiv davor.
+ * mit dem Hintergrund und nicht mit der Uhr, und next liefert den Hintergrund der Nachbarseite. Ohne at gibt es kein Motiv davor.
  */
 @Composable
-fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook()): Modifier {
+fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook(), next: (() -> Next?)? = null): Modifier {
     val dp = LocalDensity.current.density
     var size by remember { mutableStateOf(IntSize.Zero) }
     val order = Order(time, wall, spot, depth, size, look)
@@ -301,13 +315,18 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
             val c = cv.nativeCanvas
             val o = at?.invoke()
             val front = wall?.front
-            if (p.cut == null || o == null || front == null) c.drawBitmap(p.glass, p.x, p.y, null)
-            else if (abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f) c.drawBitmap(p.cut, p.x, p.y, null)
+            val still = o == null || abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f
+            fun glass(n: Next?) { if (p.glass != null && (still || p.lens == null)) c.drawBitmap(p.glass, p.x, p.y, null) else if (android.os.Build.VERSION.SDK_INT >= 33) p.lens?.draw(c, o ?: spot, n) }
+            if (p.cut == null || o == null || front == null) glass(if (still) null else next?.invoke())
+            else if (still) c.drawBitmap(p.cut, p.x, p.y, null)
             else {
-                c.saveLayer(p.x, p.y, p.x + p.glass.width, p.y + p.glass.height, null)
-                c.drawBitmap(p.glass, p.x, p.y, null)
+                val n = next?.invoke()
+                c.saveLayer(p.x, p.y, p.x + p.cut.width, p.y + p.cut.height, null)
+                glass(n)
                 m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())
                 m.postTranslate(-o.x, -o.y)
+                // Mit seinem Hintergrund blendet auch das Motiv aus
+                cut.alpha = ((1 - (n?.part ?: 0f)) * 255).roundToInt()
                 c.drawBitmap(front, m, cut)
                 c.restore()
             }

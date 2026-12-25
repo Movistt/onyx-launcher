@@ -188,6 +188,10 @@ fun HomeScreen(ui: Ui) {
                                     val (y, rot) = rain(i.r + i.h - 1, i.c)
                                     translationX = wave(); translationY = y; rotationZ = rot
                                     alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
+                                }, {
+                                    // Beim Wischen blendet der Hintergrund über, das Glas muss dasselbe zeigen
+                                    val far = pos() - p
+                                    store.wallAt(if (far < 0) p - 1 else p + 1)?.takeIf { abs(far) > .001f && it !== store.wallAt(p) }?.let { Next(it, abs(far).coerceAtMost(1f)) }
                                 }) { Offset(r.left + (p - pos()) * W + wave(), r.top + if (i.key == Own.TALL.name) rain(i.r + i.h - 1, i.c).first else 0f) }
                             }
                         }
@@ -204,7 +208,7 @@ fun HomeScreen(ui: Ui) {
                             val (y, rot) = rain(ROWS, i.c)
                             val low = sunk(i.c * .1f)
                             translationY = y + low * depth; rotationZ = rot; alpha = if (ui.drag?.item?.id == i.id) 0f else 1 - low
-                        }, null)
+                        }, at = null)
                     }
                 }
                 if (ui.sel == null) Dots(ui, geo, store.pages)
@@ -217,7 +221,7 @@ fun HomeScreen(ui: Ui) {
             val r = d.rect
             Box(Modifier.offset { IntOffset((r.left + ui.dragAt.x - d.start.x).roundToInt(), (r.top + ui.dragAt.y - d.start.y).roundToInt()) }.graphicsLayer { scaleX = 1.1f; scaleY = 1.1f; alpha = .92f }) {
                 if (d.item.kind == Kind.EXT) Box(Modifier.size(px(r.width), px(r.height)).clip(RoundedCornerShape(px(geo.s * .36f))).background(Panel), Alignment.Center) { Glyph("puzzle-piece", 40.dp) }
-                else ItemView(ui, geo, d.item, Modifier, null)
+                else ItemView(ui, geo, d.item, Modifier, at = null)
             }
             EdgePaging(ui, geo)
         }
@@ -231,7 +235,7 @@ fun HomeScreen(ui: Ui) {
 }
 
 @Composable
-fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?) {
+fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)? = null, at: (() -> Offset)?) {
     val store = ui.store
     val d = LocalDensity.current
     val r = geo.rect(i)
@@ -263,7 +267,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, at: (() -> Offset)?)
         val look = remember(i.glyph) { ClockLook.of(i.glyph) }
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, at))) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, at))) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }
