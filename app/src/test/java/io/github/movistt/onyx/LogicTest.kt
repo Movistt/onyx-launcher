@@ -74,15 +74,37 @@ class LogicTest {
     @Test fun aehnlicheBilder() {
         val w = 64; val h = 142
         fun hill(top: Float, dx: Float, light: Float) = FloatArray(w * h) { val x = it % w - 32f - dx; val y = it / w; light * if (y > top + kotlin.math.abs(x) * 1.3f) .1f else if (y > 100 + 6 * kotlin.math.sin(x / 5)) .2f else .5f }
-        val m = match(hill(40f, 0f, 1f), hill(48f, 8f, .6f), w, h)
-        assertTrue("ähnlich: ${m.like}", m.like > ALIKE)
-        // In der Mitte wandert der Gipfel nach rechts unten, der Rückweg führt zurück
-        val i = (9 * (Flow.COLS + 1) + 7) * 2
-        assertTrue("${m.flow.go[i]} ${m.flow.go[i + 1]}", m.flow.go[i] > .06f && m.flow.go[i + 1] > .02f)
-        assertTrue(m.flow.back[i] < -.06f)
+        fun look(a: FloatArray) = Sight(w, h, a, w, h, a, null)
+        // Derselbe Berg woanders: In der Mitte wandert der Gipfel nach rechts unten, der Rückweg führt zurück
+        val f = compare(look(hill(40f, 0f, 1f)), look(hill(48f, 8f, .6f)))!!
+        val i = (13 * (Flow.COLS + 1) + 10) * 2
+        assertTrue("${f.go[i]} ${f.go[i + 1]}", f.go[i] > .06f && f.go[i + 1] > .02f)
+        assertTrue(f.back[i + 2] < -.06f)
         val r = java.util.Random(1)
-        fun dots() = FloatArray(w * h).also { a -> repeat(14) { val x = r.nextInt(w); val y = r.nextInt(h); val s = 4 + r.nextInt(12); val v = r.nextFloat(); for (j in a.indices) if ((j % w - x) * (j % w - x) + (j / w - y) * (j / w - y) < s * s) a[j] = v } }
-        repeat(4) { assertTrue(match(dots(), dots(), w, h).like < ALIKE) }
+        // Zufällige Kreise haben fast nie etwas gemeinsam
+        fun dots() = FloatArray(w * 4 * h * 4).also { a -> repeat(14) { val x = r.nextInt(w * 4); val y = r.nextInt(h * 4); val s = 16 + r.nextInt(48); val v = r.nextFloat(); for (j in a.indices) if ((j % (w * 4) - x) * (j % (w * 4) - x) + (j / (w * 4) - y) * (j / (w * 4) - y) < s * s) a[j] = v } }
+        val hits = (0 until 8).count { compare(sight(dots()), sight(dots())) != null }
+        assertTrue("Zufallstreffer: $hits", hits <= 1)
+    }
+    /** Ein Bild mit 256 mal 568 Punkten samt seiner kleinen Fassung. */
+    private fun sight(big: FloatArray) = Sight(64, 142, FloatArray(64 * 142) { var s = 0f; for (y in 0..3) for (x in 0..3) s += big[(it / 64 * 4 + y) * 256 + it % 64 * 4 + x]; s / 16 }, 256, 568, big, null)
+    private fun sky(): FloatArray { val r = java.util.Random(7); return FloatArray(256 * 568) { .05f + .05f * (it / 256) / 568 }.also { a -> repeat(300) { a[r.nextInt(a.size)] = .5f + r.nextFloat() / 2 } } }
+    @Test fun nurDasObjektWandert() {
+        // Ein Mond zieht weiter, die Sterne bleiben stehen
+        fun moon(cx: Int, cy: Int) = sky().also { a -> for (i in a.indices) { val x = i % 256 - cx; val y = i / 256 - cy; if (x * x + y * y < 625) a[i] = if ((x + 8) * (x + 8) + y * y < 60) .5f else .8f } }
+        val f = compare(sight(moon(60, 120)), sight(moon(190, 180)))!!
+        val (la, lb) = f.layer!!
+        assertTrue(la.shape[120 * 256 + 60] > .9f && la.shape[180 * 256 + 190] < .1f && lb.shape[180 * 256 + 190] > .9f && lb.shape[120 * 256 + 60] < .1f)
+        assertTrue("Himmel bleibt: ${la.hole.count { it > .1f }}", la.hole.count { it > .1f } < 256 * 568 * .04f)
+        val i = (120 * Flow.ROWS / 568 * (Flow.COLS + 1) + 60 * Flow.COLS / 256) * 2
+        assertEquals(130f / 256, f.go[i], .02f); assertEquals(60f / 568, f.go[i + 1], .01f)
+        // Ein Berg wird höher, der Himmel daneben bleibt stehen
+        fun hill(top: Int) = sky().also { a -> for (i in a.indices) { val y = i / 256; val v = (y - top) / (560f - top); if (v >= 0 && kotlin.math.abs(i % 256 - 128) < 150 * v) a[i] = .3f + .2f * kotlin.math.sin(v * 40) * kotlin.math.cos((i % 256 - 128) / 9f) } }
+        val g = compare(sight(hill(300)), sight(hill(200)))!!
+        assertNotNull(g.layer)
+        assertTrue(g.layer!!.first.hole[100 * 256 + 40] < .1f && g.layer!!.first.shape[450 * 256 + 128] > .9f)
+        val k = (320 * Flow.ROWS / 568 * (Flow.COLS + 1) + Flow.COLS / 2) * 2 + 1
+        assertTrue("Gipfel wächst: ${g.go[k]}", g.go[k] < -.12f)
     }
     @Test fun leereSeiten() {
         val a = Item(1, Kind.APP, 0, 0, 0); val b = Item(2, Kind.APP, 2, 0, 0)

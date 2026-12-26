@@ -229,7 +229,7 @@ fun HomeScreen(ui: Ui) {
                 val far = at % 1
                 val warp = store.warpAt(at.toInt())
                 // Sehr ähnliche Bilder gehen ineinander über: Jeder Berg wandert an seinen neuen Platz
-                if (warp != null && far > .001f) warp.draw(drawContext.canvas.nativeCanvas, far)
+                if (warp != null && far > .001f && android.os.Build.VERSION.SDK_INT >= 33) warp.draw(drawContext.canvas.nativeCanvas, far)
                 else if (b != null && b !== a && far > .001f) {
                     drawImage(b.sharp, dstSize = full, alpha = far)
                     // Wo ein Motiv vor der Uhr steht, bleibt es stehen, bis die Uhr fast weg ist. Sonst schiene sie durch
@@ -431,10 +431,10 @@ private fun DockGlass(ui: Ui, geo: Geo, pos: () -> Float, sunk: () -> Float) {
     val b = ui.store.wallAt(left + 1)
     val spot = Offset(geo.dockX, geo.dockY)
     val depth = geo.H - geo.dockY + 24 * geo.dp
-    @Composable fun pane(w: Wall?, fade: () -> Float) = Box(Modifier.offset { IntOffset(spot.x.roundToInt(), spot.y.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, with(d) { geo.dockH.toDp() })
-        .graphicsLayer { val s = sunk(); translationY = s * depth; alpha = fade() * (1 - s); compositingStrategy = CompositingStrategy.ModulateAlpha }.glass(roundPath(r), Color(0x52343840), Color(0x5C202329), w, r) { spot.copy(y = spot.y + sunk() * depth) })
-    pane(a) { 1f }
-    if (b != null && b !== a) pane(b) { (pos() - left).coerceIn(0f, 1f) }
+    // Der Hintergrund der Nachbarseite kommt im Glas genauso dazu wie auf dem Bildschirm
+    val next = { val far = (pos() - left).coerceIn(0f, 1f); if (b == null || b === a || far < .001f) null else Next(b, far, ui.store.warpAt(left)) }
+    Box(Modifier.offset { IntOffset(spot.x.roundToInt(), spot.y.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, with(d) { geo.dockH.toDp() })
+        .graphicsLayer { val s = sunk(); translationY = s * depth; alpha = 1 - s; compositingStrategy = CompositingStrategy.ModulateAlpha }.glass(roundPath(r), Color(0x52343840), Color(0x5C202329), a, r, next) { spot.copy(y = spot.y + sunk() * depth) })
     // Suche für die Sprachausgabe, alle anderen wischen nach oben
     Box(Modifier.offset { IntOffset(spot.x.roundToInt(), geo.gapY.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, 1.dp).semantics { contentDescription = "Apps suchen"; role = Role.Button; onClick { ui.over = Over.Search; true } })
 }

@@ -140,11 +140,13 @@ class Store(val ctx: Context) {
     private fun pairAt(s: WallSet, p: Int): List<Any>? {
         val (a, b) = s.nameAt(p) to s.nameAt(p + 1)
         val x = s.img[a] ?: return null
-        return if (a == b || b !in s.img) null else listOf(a, b, x.w, x.h)
+        // Erst wenn das Motiv beider Bilder gesucht ist, lohnt der Vergleich
+        return if (a == b || !x.ready || s.img[b]?.ready != true) null else listOf(a, b, x.w, x.h)
     }
     /** Der Übergang von Seite p zur nächsten, falls sich ihre Hintergründe sehr ähnlich sind. */
     private val warps by derivedStateOf {
         val s = walls ?: return@derivedStateOf emptyMap()
+        if (android.os.Build.VERSION.SDK_INT < 33) return@derivedStateOf emptyMap()
         (0 until pages - 1).mapNotNull { p -> pairAt(s, p)?.let { flows[it] }?.let { p to Warp(s.at(p)!!, s.at(p + 1)!!, it) } }.toMap()
     }
     fun warpAt(p: Int) = warps[p]

@@ -25,12 +25,82 @@ uniform shader soft2;
 uniform float2 softScale2;
 uniform float part;
 uniform float haze;
+// Geht ein Hintergrund in den anderen über, sagen zwei kleine Karten, welche Stelle jedes Bildes gerade hier zu sehen ist.
+// mode 1: Das ganze Bild wandert. mode 2: Nur das Objekt in den Schablonen wandert, dahinter bleibt alles stehen.
+// mode 3: Ebenso, aber die Hintergründe sind verschieden. Was hinter dem Objekt liegt, steht dann in zwei eigenen Bildern.
+uniform shader mapA;
+uniform shader mapB;
+uniform shader maskA;
+uniform shader maskB;
+uniform shader plateA;
+uniform shader plateB;
+uniform float2 maskSize;
+uniform float2 screen;
+uniform float mode;
+float3 first(float2 p) { return mix(float3(sharp.eval(p).rgb), float3(soft.eval(p * softScale).rgb), haze); }
+float3 second(float2 p) { return mix(float3(sharp2.eval(p).rgb), float3(soft2.eval(p * softScale2).rgb), haze); }
+float inside(float2 p) { float2 e = min(p, screen - p) / (0.02 * screen.x) + 1.0; return clamp(min(e.x, e.y), 0.0, 1.0); }
 float3 look(float2 p) {
-    float3 c = mix(float3(sharp.eval(p).rgb), float3(soft.eval(p * softScale).rgb), haze);
-    if (part > 0.0) c = mix(c, mix(float3(sharp2.eval(p).rgb), float3(soft2.eval(p * softScale2).rgb), haze), part);
-    return c;
+    if (part <= 0.0) return first(p);
+    if (mode < 0.5) return mix(first(p), second(p), part);
+    float2 g = p / screen * float2(${Flow.COLS}.0, ${Flow.ROWS}.0) + 0.5;
+    float2 a = p + (float2(mapA.eval(g).rg) - 0.5) * 4.0 * screen;
+    float2 b = p + (float2(mapB.eval(g).rg) - 0.5) * 4.0 * screen;
+    if (mode < 1.5) {
+        // Was vom Rand her neu ins Bild kommt, gibt es nur in einem der beiden Bilder
+        float wa = inside(a) * (1.0 - part) + 0.001 * (1.0 - part);
+        float wb = inside(b) * part + 0.001 * part;
+        return (first(a) * wa + second(b) * wb) / (wa + wb);
+    }
+    float2 k = maskSize / screen;
+    float3 a0 = first(p);
+    float3 b0 = second(p);
+    // Wo das Objekt im einen Bild steht, zeigt das andere, was dahinter liegt
+    float3 a1 = mode < 2.5 ? b0 : float3(plateA.eval(p * k).rgb);
+    float3 b1 = mode < 2.5 ? a0 : float3(plateB.eval(p * k).rgb);
+    float3 back = mix(mix(a0, a1, float(maskA.eval(p * k).g)), mix(b0, b1, float(maskB.eval(p * k).g)), part);
+    float fa = float(maskA.eval(a * k).r) * (1.0 - part);
+    float fb = float(maskB.eval(b * k).r) * part;
+    float f = fa + fb;
+    float3 c = f > 0.001 ? mix(back, (first(a) * fa + second(b) * fb) / f, f) : back;
+    // Ganz am Anfang und am Ende steht genau das jeweilige Bild da
+    float e = smoothstep(0.0, 0.05, part) * smoothstep(0.0, 0.05, 1.0 - part);
+    return mix(part < 0.5 ? a0 : b0, c, e);
 }
 """
+
+/** Nur der Hintergrund, während er in den nächsten übergeht. */
+const val SCENE = BEHIND + """
+half4 main(float2 p) { return half4(half3(look(p)), 1.0); }
+"""
+
+/** Was das Motiv in diesem Augenblick von der Uhr verdeckt. */
+const val CUT = """
+uniform shader mapA;
+uniform shader mapB;
+uniform shader frontA;
+uniform shader frontB;
+uniform float2 sizeA;
+uniform float2 sizeB;
+uniform float2 screen;
+uniform float moving;
+uniform float part;
+half4 main(float2 p) {
+    float2 a = p;
+    float2 b = p;
+    if (moving > 0.0) {
+        float2 g = p / screen * float2(${Flow.COLS}.0, ${Flow.ROWS}.0) + 0.5;
+        a += (float2(mapA.eval(g).rg) - 0.5) * 4.0 * screen;
+        b += (float2(mapB.eval(g).rg) - 0.5) * 4.0 * screen;
+    }
+    float f = mix(float(frontA.eval(a / screen * sizeA).a), float(frontB.eval(b / screen * sizeB).a), part);
+    return half4(0.0, 0.0, 0.0, half(clamp((f - 0.5) * 1.6 + 0.5, 0.0, 1.0)));
+}
+"""
+
+fun smooth(b: Bitmap) = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { if (android.os.Build.VERSION.SDK_INT >= 33) filterMode = BitmapShader.FILTER_MODE_LINEAR }
+/** Leeres Bild für alles, was gerade nicht gebraucht wird. */
+val NOTHING: Bitmap by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
 
 private const val GLASS = BEHIND + """
 uniform float2 at;
@@ -85,18 +155,39 @@ half4 main(float2 p) {
 /** Der Hintergrund einer Nachbarseite und wie weit er beim Wischen schon zu sehen ist. right: Sie liegt rechts. warp: Er geht in ihn über, statt zu überblenden. */
 class Next(val wall: Wall, val part: Float, val warp: Warp? = null, val right: Boolean = true)
 
+/** Versorgt einen Shader mit dem Hintergrund und dem, was beim Wischen von nebenan dazukommt. */
 @RequiresApi(33)
-private class Behind(private val shader: RuntimeShader, wall: Wall, haze: Float) {
+class Behind(val shader: RuntimeShader, wall: Wall, haze: Float) {
     private var second = wall
-    init { put(wall, ""); put(wall, "2"); shader.setFloatUniform("part", 0f); shader.setFloatUniform("haze", haze) }
+    private var maps: Pair<Bitmap, Bitmap>? = null
+    private var masks: Pair<Bitmap, Bitmap>? = null
+    init {
+        put(wall, ""); put(wall, "2")
+        for (n in listOf("mapA", "mapB", "maskA", "maskB")) shader.setInputBuffer(n, smooth(NOTHING))
+        for (n in listOf("plateA", "plateB")) shader.setInputShader(n, smooth(NOTHING))
+        shader.setFloatUniform("maskSize", 1f, 1f)
+        shader.setFloatUniform("screen", wall.w.toFloat(), wall.h.toFloat())
+        shader.setFloatUniform("mode", 0f)
+        shader.setFloatUniform("part", 0f)
+        shader.setFloatUniform("haze", haze)
+    }
     private fun put(w: Wall, n: String) {
-        shader.setInputShader("sharp$n", BitmapShader(w.sharp.asAndroidBitmap(), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
-        shader.setInputShader("soft$n", BitmapShader(w.blur, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
+        shader.setInputShader("sharp$n", smooth(w.sharp.asAndroidBitmap()))
+        shader.setInputShader("soft$n", smooth(w.blur))
         shader.setFloatUniform("softScale$n", w.blur.width / w.w.toFloat(), w.blur.height / w.h.toFloat())
     }
+    private fun both(n: String, m: Pair<Bitmap, Bitmap>, right: Boolean) { shader.setInputBuffer("${n}A", smooth(if (right) m.first else m.second)); shader.setInputBuffer("${n}B", smooth(if (right) m.second else m.first)) }
     fun set(next: Next?) {
         if (next != null && next.wall !== second) { second = next.wall; put(second, "2") }
         shader.setFloatUniform("part", next?.part ?: 0f)
+        // Karten und Schablonen gelten von links nach rechts, im Shader kommt das eigene Bild zuerst
+        val w = next?.warp
+        if (w != null) {
+            w.maps(if (next.right) next.part else 1 - next.part).let { if (it !== maps) { maps = it; both("map", it, next.right) } }
+            w.flow.plates?.let { if (w.flow.stencils !== masks) { shader.setInputShader("plateA", smooth(if (next.right) it.first else it.second)); shader.setInputShader("plateB", smooth(if (next.right) it.second else it.first)) } }
+            w.flow.stencils?.let { if (it !== masks) { masks = it; both("mask", it, next.right); shader.setFloatUniform("maskSize", it.first.width.toFloat(), it.first.height.toFloat()) } }
+        }
+        shader.setFloatUniform("mode", if (w == null) 0f else if (w.flow.layer == null) 1f else if (w.flow.mixed) 3f else 2f)
     }
 }
 
@@ -154,7 +245,9 @@ half4 main(float2 p) {
     float2 n = b.xy * 2.0 - 1.0;
     float2 s = n * -reach * b.z;
     float2 o = p * grow + at;
-    float3 c = float3(look(o + s * 0.94).r, look(o + s).g, look(o + s * 1.06).b);
+    float3 c = look(o + s);
+    // Die Farben laufen am Rand minimal auseinander. Während eines Übergangs sieht das niemand
+    if (mode < 0.5) c = float3(look(o + s * 0.94).r, c.g, look(o + s * 1.06).b);
     float veil = 0.10 + 0.48 * glass - min(0.10, 0.20 * glass) * clamp((p.y - span.x) / (span.y - span.x), 0.0, 1.0);
     float add = e.r + b.z * b.z * 0.13 + dot(n, float2(-0.5, -0.866)) * 0.09;
     c = clamp(c * (1.0 - veil) + veil + add, 0.0, 1.0);

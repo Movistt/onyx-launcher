@@ -339,7 +339,7 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
                     cut.alpha = 255
                     m.preScale(front.width / wall.w.toFloat(), front.height / wall.h.toFloat())
                     c.concat(m)
-                    n.warp.draw(c, front, n.right, if (n.right) n.part else 1 - n.part, cut)
+                    if (android.os.Build.VERSION.SDK_INT >= 33) n.warp.cut(c, if (n.right) n.part else 1 - n.part, cut)
                 } else {
                     cut.alpha = (hold(n?.part ?: 0f) * 255).roundToInt()
                     c.drawBitmap(front, m, cut)
