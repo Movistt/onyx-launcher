@@ -53,13 +53,16 @@ class Front(private val wall: Wall, top: Float, low: Float) {
 
 /** Alle geladenen Hintergründe: base gilt überall, own nur für einzelne Seiten. */
 class WallSet(val base: String, val own: Map<Int, String>, val img: Map<String, Wall>) {
-    fun at(p: Int): Wall? = img[own[p] ?: base] ?: img[base]
+    fun nameAt(p: Int) = own[p] ?: base
+    fun at(p: Int): Wall? = img[nameAt(p)] ?: img[base]
 }
 
 private class Scene(val top: Int, val hor: Int, val far: Int, val near: Int, val glow: Int, val seed: Long, val peak: Float)
 
 object Walls {
     val names = listOf("Nebelberge", "Nacht", "Tiefschwarz", "Silber", "Nebel", "Abendrot", "Wald")
+    /** Alle mit einem großen Gipfel. Sie gehen auch dann schön ineinander über, wenn der Rest verschieden ist. */
+    val mountains = setOf("Nebelberge", "Nacht", "Nebel", "Abendrot", "Wald")
     private val scenes = mapOf(
         "Nacht" to Scene(0x07080a, 0x2d3338, 0x262b30, 0x040506, 0xe8edf2, 42, .34f),
         "Nebel" to Scene(0x2f3134, 0x7c7e81, 0x6a6c70, 0x0b0c0d, 0xececec, 5, .62f),

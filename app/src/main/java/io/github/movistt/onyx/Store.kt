@@ -1,5 +1,6 @@
 package io.github.movistt.onyx
 
+import kotlinx.coroutines.flow.collectLatest
 import android.app.AlarmManager
 import android.app.Application
 import android.appwidget.AppWidgetHost
@@ -51,12 +52,12 @@ class Event(val title: String, val whenText: String)
 class Song(val title: String, val artist: String, val art: ImageBitmap?, val playing: Boolean, val pos: Long, val len: Long, val at: Long, val speed: Float)
 
 enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
-    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
-    DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
+    TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"), TIMER("Timer"),
+    DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true), GEAR("Akku: Alle Geräte", true, 1);
     val w get() = if (wide) 4 else 2
     /** Mögliche Breiten und Höhen beim Ziehen am Rand. Was hier nicht steht, sieht nur in seiner einen Größe gut aus. */
-    val spanW get() = when (this) { TALL, ROUND, AGENDA, CLOCK, WORDS, CAL, BAT, WEATHER, PHOTO -> 2..COLS; WEEK, STRIP -> 3..COLS; else -> w..w }
-    val spanH get() = when (this) { TALL, ROUND, PHOTO -> 2..ROWS + 1; CLOCK, WORDS, CAL, BAT, WEATHER -> 2..4; else -> h..h }
+    val spanW get() = when (this) { TALL, ROUND, AGENDA, CLOCK, WORDS, CAL, BAT, WEATHER, PHOTO, TIMER, GEAR -> 2..COLS; WEEK, STRIP -> 3..COLS; else -> w..w }
+    val spanH get() = when (this) { TALL, ROUND, PHOTO -> 2..ROWS + 1; CLOCK, WORDS, CAL, BAT, WEATHER, TIMER -> 2..4; GEAR -> 1..2; else -> h..h }
     val clock get() = this == TALL || this == ROUND || this == CLOCK || this == WORDS
     /** Schwebt frei auf dem Hintergrund, ohne Glasfläche. */
     val bare get() = this == TALL || this == ROUND || this == SKY || this == STRIP || this == AGENDA
@@ -68,6 +69,8 @@ private const val KEEP = 12
 class Store(val ctx: Context) {
     private val prefs = ctx.getSharedPreferences("onyx", Context.MODE_PRIVATE)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val timer = Countdown(ctx, prefs)
+    val gear = Gear(ctx, scope) { items.any { it.kind == Kind.OWN && it.key == Own.GEAR.name } }
     val launcher: LauncherApps = ctx.getSystemService(LauncherApps::class.java)
     val widgets: AppWidgetManager = AppWidgetManager.getInstance(ctx)
     val host = AppWidgetHost(ctx, 1907)
@@ -88,6 +91,7 @@ class Store(val ctx: Context) {
     var showNames by mutableStateOf(prefs.getBoolean("showNames", false)); private set
     var wallName by mutableStateOf(prefs.getString("wall", "Nebelberge")!!); private set
     var hint by mutableStateOf(prefs.getBoolean("hint", true)); private set
+    var askedNotes = prefs.getBoolean("askedNotes", false); set(v) { field = v; prefs.edit().putBoolean("askedNotes", v).apply() }
     /** Eigene Hintergründe einzelner Seiten. Ohne Eintrag gilt wallName. */
     var pageWalls by mutableStateOf(readMap("pageWalls").mapKeys { it.key.toInt() }); private set
     /** Seiten, auf denen die Leiste unten ausgeblendet ist. */
@@ -131,6 +135,27 @@ class Store(val ctx: Context) {
     private var walls by mutableStateOf<WallSet?>(null)
     val wall get() = wallAt(0)
     fun wallAt(p: Int) = walls?.at(p)
+    /** Zu je zwei Hintergründen, wie der eine in den anderen übergeht. null heißt: verglichen und nicht ähnlich. */
+    private var flows by mutableStateOf<Map<List<Any>, Flow?>>(emptyMap())
+    private fun pairAt(s: WallSet, p: Int): List<Any>? {
+        val (a, b) = s.nameAt(p) to s.nameAt(p + 1)
+        val x = s.img[a] ?: return null
+        return if (a == b || b !in s.img) null else listOf(a, b, x.w, x.h)
+    }
+    /** Der Übergang von Seite p zur nächsten, falls sich ihre Hintergründe sehr ähnlich sind. */
+    private val warps by derivedStateOf {
+        val s = walls ?: return@derivedStateOf emptyMap()
+        (0 until pages - 1).mapNotNull { p -> pairAt(s, p)?.let { flows[it] }?.let { p to Warp(s.at(p)!!, s.at(p + 1)!!, it) } }.toMap()
+    }
+    fun warpAt(p: Int) = warps[p]
+    private suspend fun compareWalls(s: WallSet, pages: Int) {
+        for (p in 0 until pages - 1) {
+            val k = pairAt(s, p) ?: continue
+            if (k in flows) continue
+            val f = withContext(Dispatchers.Default) { runCatching { flowOf(s.at(p)!!, s.at(p + 1)!!, listOf(k[0], k[1]).all { it in Walls.mountains }) }.getOrNull() }
+            flows = flows + (k to f)
+        }
+    }
     fun wallNameAt(p: Int?) = p?.let { pageWalls[it] } ?: wallName
     var depth by mutableStateOf(prefs.getBoolean("depth", true)); private set
     var iconTick by mutableIntStateOf(0); private set
@@ -161,6 +186,7 @@ class Store(val ctx: Context) {
         goCalm()
         // Bis 1.11.1 blieben Hintergründe von Seiten übrig, die es nicht mehr gibt
         if (pageWalls.keys.any { it >= pages }) keepPageWalls(pageWalls.filterKeys { it < pages })
+        scope.launch { snapshotFlow { walls to pages }.collectLatest { (s, n) -> if (s != null) compareWalls(s, n) } }
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
             override fun onPackageAdded(p: String, u: UserHandle) = refreshApps()
@@ -348,6 +374,7 @@ class Store(val ctx: Context) {
     fun addWidget(page: Int, kind: Kind, w: Int, h: Int, key: String = "", wid: Int = 0, name: String = "", glyph: String = ""): Int {
         val (p, r, c) = items.free(page, w, h, bare)
         update(items + Item(newId(), kind, p, r, c, w, h, key = key, wid = wid, name = name, glyph = glyph))
+        if (key == Own.GEAR.name) gear.read()
         return p.coerceAtMost(pages - 1)
     }
 
@@ -487,6 +514,7 @@ class Store(val ctx: Context) {
         tick()
         ctx.registerReceiver(clockRx, IntentFilter().apply { addAction(Intent.ACTION_TIME_TICK); addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_DATE_CHANGED) })
         ctx.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        gear.start()
         runCatching { host.startListening() }
         isDefault = ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName == ctx.packageName
         val me = ComponentName(ctx, MusicAccess::class.java)
@@ -500,6 +528,7 @@ class Store(val ctx: Context) {
     fun stop() {
         runCatching { ctx.unregisterReceiver(clockRx) }
         runCatching { ctx.unregisterReceiver(batteryRx) }
+        gear.stop()
         runCatching { host.stopListening() }
         runCatching { ctx.getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(sessions) }
         player?.unregisterCallback(playerCb)

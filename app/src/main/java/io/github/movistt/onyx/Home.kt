@@ -88,6 +88,7 @@ sealed interface Over {
     data object HiddenApps : Over
     data object CityPick : Over
     data object Access : Over
+    data object Timer : Over
 }
 
 class Drag(val item: Item, val start: Offset, val rect: Rect)
@@ -226,7 +227,10 @@ fun HomeScreen(ui: Ui) {
                 val b = store.wallAt(at.toInt() + 1)
                 a?.let { drawImage(it.sharp, dstSize = full) }
                 val far = at % 1
-                if (b != null && b !== a && far > .001f) {
+                val warp = store.warpAt(at.toInt())
+                // Sehr ähnliche Bilder gehen ineinander über: Jeder Berg wandert an seinen neuen Platz
+                if (warp != null && far > .001f) warp.draw(drawContext.canvas.nativeCanvas, far)
+                else if (b != null && b !== a && far > .001f) {
                     drawImage(b.sharp, dstSize = full, alpha = far)
                     // Wo ein Motiv vor der Uhr steht, bleibt es stehen, bis die Uhr fast weg ist. Sonst schiene sie durch
                     fronts[at.toInt()]?.draw(drawContext.canvas.nativeCanvas, hold(far))
@@ -276,7 +280,7 @@ fun HomeScreen(ui: Ui) {
                                 }, ink = if (left == null && right == null) null else { { twin()?.takeIf { glass(it) }?.let { j -> if (j.page > i.page) how(j).at(way()).first else how(j).at(1 - way()).second } ?: 1f } }, grow = if (left == null && right == null) null else { { twin()?.let { val to = spot(it); Offset(to.width / r.width, to.height / r.height) } ?: ONE } }, next = {
                                     // Beim Wischen blendet der Hintergrund über, das Glas muss dasselbe zeigen
                                     val far = pos() - p
-                                    store.wallAt(if (far < 0) p - 1 else p + 1)?.takeIf { abs(far) > .001f && it !== store.wallAt(p) }?.let { Next(it, abs(far).coerceAtMost(1f)) }
+                                    store.wallAt(if (far < 0) p - 1 else p + 1)?.takeIf { abs(far) > .001f && it !== store.wallAt(p) }?.let { Next(it, abs(far).coerceAtMost(1f), store.warpAt(if (far < 0) p - 1 else p), far > 0) }
                                 }) { twin()?.let { spot(it).topLeft } ?: Offset(r.left + (p - pos()) * W + wave(), r.top) }
                             }
                         }
@@ -320,7 +324,7 @@ fun HomeScreen(ui: Ui) {
 
 /** Was gerade über dem Start liegt. Eigene Funktion, damit Öffnen und Schließen nicht den ganzen Start neu aufbauen. */
 @Composable
-private fun Above(ui: Ui, geo: Geo) { ui.over?.let { Overlay(ui, geo, it) } }
+private fun Above(ui: Ui, geo: Geo) { ui.over?.let { Overlay(ui, geo, it) }; if (ui.store.timer.ringing) Ringing(ui.store.timer) { Bell.tell(ui.act, it) } }
 
 /**
  * Wo i gerade steht, wenn es zu t auf dem Weg zu seinem Gegenstück j ist. Bei zwei Glas-Uhren wandern die Ziffern aufeinander zu und
@@ -387,7 +391,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)?
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
             .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next, grow) { ui.zoom } else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, grow, at))) {
             // Wird das Feld gerade gestreckt, bleibt der Inhalt unverzerrt in der Mitte. Uhr und Foto füllen es dagegen ganz
-            Box(if (grow == null || type == Own.TALL || type == Own.PHOTO) Modifier else Modifier.graphicsLayer { val g = grow(); val u = min(g.x, g.y); scaleX = u / g.x; scaleY = u / g.y; alpha = ink?.invoke() ?: 1f }) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
+            Box(if (grow == null || type == Own.TALL || type == Own.PHOTO) Modifier else Modifier.graphicsLayer { val g = grow(); val u = min(g.x, g.y); scaleX = u / g.x; scaleY = u / g.y; alpha = ink?.invoke() ?: 1f }) { OwnWidget(store, type, w, h, radius, i.name, look, { ui.act.flipTimer() }) { ui.over = Over.Access } }
         }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
@@ -506,6 +510,8 @@ fun Ui.tap(i: Item, g: Geo) {
             Own.BAT -> leave { act.openBattery() }
             Own.WEATHER, Own.SKY -> over = Over.CityPick
             Own.PHOTO -> if (i.name.isEmpty()) act.pickPhoto(i.id)
+            Own.TIMER -> over = Over.Timer
+            Own.GEAR -> if (store.gear.allowed) leave { act.openBluetooth() } else act.askBluetooth()
             Own.MUSIC -> if (store.musicOk) store.playerIntent()?.let { n -> leave { act.open(n) } } else over = Over.Access
         }
     }

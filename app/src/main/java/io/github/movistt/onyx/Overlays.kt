@@ -3,6 +3,7 @@ package io.github.movistt.onyx
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
@@ -89,6 +90,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import android.view.HapticFeedbackConstants
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
@@ -115,6 +117,7 @@ fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
         Over.HiddenApps -> HiddenApps(ui)
         Over.CityPick -> CityPick(ui)
         Over.Access -> Access(ui)
+        Over.Timer -> TimerSheet(ui)
     }
 }
 
@@ -979,6 +982,71 @@ private fun Access(ui: Ui) = Sheet(ui, "Musik verbinden") {
         T("2. Ist der Schalter grau? Öffne die App-Info, tipp oben rechts auf die drei Punkte und dann auf „Eingeschränkte Einstellungen zulassen“. Danach geht Schritt 1.", 15.dp, Modifier.padding(top = 10.dp), lines = 6, system = true)
         Button("Zugriff öffnen", true, Modifier.fillMaxWidth().padding(top = 18.dp)) { ui.act.musicSettings() }
         Button("App-Info öffnen", false, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 18.dp)) { ui.act.ownInfo() }
+    }
+}
+
+/** Dauer, Alarmton, Lautstärke und Vibration des Timers. */
+@Composable
+private fun TimerSheet(ui: Ui) = Sheet(ui, "Timer") {
+    val t = ui.store.timer
+    val chime = remember { Chime(ui.act, t) }
+    var trying by remember { mutableStateOf(false) }
+    // Die Probe endet von selbst und spätestens, wenn das Blatt zugeht
+    LaunchedEffect(trying) { if (trying) { chime.start(); delay(6000); trying = false } else chime.stop() }
+    DisposableEffect(Unit) { onDispose { chime.stop() } }
+    val busy = t.running || t.left > 0
+    val now by produceState(System.currentTimeMillis(), t.end) { while (t.running) { value = System.currentTimeMillis(); delay(200) } }
+    Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState())) {
+        if (busy) T(restText(t.rest(now)), 64.dp, Modifier.fillMaxWidth().padding(vertical = 34.dp).semantics { contentDescription = "Noch ${restText(t.rest(now))}" }, w = 200, align = TextAlign.Center, tight = -.04f)
+        else {
+            val s = (t.total / 1000).toInt()
+            fun set(h: Int, m: Int, x: Int) = t.choose((h * 3600L + m * 60 + x) * 1000)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp), Arrangement.Center, Alignment.CenterVertically) {
+                Wheel("Std", s / 3600, 24) { set(it, s / 60 % 60, s % 60) }
+                Wheel("Min", s / 60 % 60, 60) { set(s / 3600, it, s % 60) }
+                Wheel("Sek", s % 60, 60) { set(s / 3600, s / 60 % 60, it) }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) { for (m in listOf(1, 3, 5, 10, 15, 25, 45, 60)) Button("$m Min", t.total == m * 60_000L) { t.choose(m * 60_000L) } }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+            if (busy) Button("Abbrechen", false, Modifier.weight(1f)) { t.reset() }
+            Button(if (t.running) "Pause" else if (t.left > 0) "Weiter" else "Starten", true, Modifier.weight(1f)) { if (t.rest() > 0) { trying = false; ui.act.flipTimer() } else ui.toast = "Stell zuerst eine Zeit ein" }
+        }
+        Head("Alarm")
+        val name by produceState("", t.sound) { value = withContext(Dispatchers.IO) { t.soundName() } }
+        Line("music-notes", "Alarmton", name.ifEmpty { null }) { trying = false; ui.act.pickSound() }
+        Slide("Lautstärke", "${(t.loud * 100).roundToInt()} %", t.loud) { t.changeLoud(it.coerceAtLeast(.05f)); chime.volume() }
+        Line("alarm", "Vibrieren", end = { Switch(t.shake) }) { trying = false; t.changeShake(!t.shake) }
+        Line(if (trying) "pause-fill" else "play-fill", if (trying) "Probe beenden" else "Probe hören") { trying = !trying }
+        T("Klingelt auch bei „Lautlos“ und „Vibrieren“. Nur wenn du bei „Bitte nicht stören“ Alarme ausgeschaltet hast, bleibt er stumm.", 13.dp, Modifier.padding(start = 22.dp, end = 22.dp, top = 6.dp, bottom = 22.dp), color = Mute, lines = 4, system = true)
+    }
+}
+
+/** Eine Zahl zum Drehen. Nach oben ziehen zählt hoch. */
+@Composable
+private fun Wheel(name: String, value: Int, count: Int, onChange: (Int) -> Unit) {
+    val now by rememberUpdatedState(value)
+    val set by rememberUpdatedState(onChange)
+    val view = LocalView.current
+    var off by remember { mutableFloatStateOf(0f) }
+    Column(Modifier.width(92.dp).semantics(mergeDescendants = true) {
+        contentDescription = name
+        stateDescription = "$value"
+        progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), 0f..(count - 1f), count - 2)
+        setProgress { set(it.roundToInt().coerceIn(0, count - 1)); true }
+    }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().height(156.dp).clipToBounds().pointerInput(count) {
+            val step = 52.dp.toPx()
+            detectVerticalDragGestures(onDragEnd = { off = 0f }, onDragCancel = { off = 0f }) { c, y ->
+                c.consume()
+                off += y
+                val n = (off / step).roundToInt()
+                if (n != 0) { off -= n * step; set(Math.floorMod(now - n, count)); view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+            }
+        }.pointerInput(count) { detectTapGestures { val n = if (it.y < size.height / 3) -1 else if (it.y > size.height * 2 / 3) 1 else 0; if (n != 0) set(Math.floorMod(now + n, count)) } }, Alignment.Center) {
+            for (n in -2..2) T("%02d".format(Math.floorMod(value + n, count)), 40.dp, Modifier.graphicsLayer { val y = n * 52.dp.toPx() + off; translationY = y; val k = (abs(y) / 52.dp.toPx()).coerceIn(0f, 2f); alpha = (1 - k * .72f).coerceAtLeast(0f); scaleX = 1 - k * .16f; scaleY = scaleX }, w = 300, tight = -.03f)
+        }
+        T(name, 13.dp, w = 500, color = Mute, system = true)
     }
 }
 

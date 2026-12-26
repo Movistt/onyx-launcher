@@ -11,6 +11,7 @@ import android.content.*
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.graphics.Color
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
@@ -49,6 +50,27 @@ class MainActivity : ComponentActivity() {
     private val calendar = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         store.readAgenda()
         if (!ok && !shouldShowRequestPermissionRationale(android.Manifest.permission.READ_CALENDAR)) { ui?.toast = "Erlaube den Kalender unter Berechtigungen"; ownInfo() }
+    }
+    private val bluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        store.gear.start()
+        if (!ok && !shouldShowRequestPermissionRationale(android.Manifest.permission.BLUETOOTH_CONNECT)) { ui?.toast = "Erlaube „Geräte in der Nähe“ unter Berechtigungen"; ownInfo() }
+    }
+    fun askBluetooth() = bluetooth.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
+    fun openBluetooth() = open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+
+    private val notes = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    /** Startet oder pausiert den Timer. Beim ersten Mal fragt Onyx, ob es den Alarm als Mitteilung zeigen darf. Klingeln tut er auch ohne. */
+    fun flipTimer() {
+        store.timer.flip()
+        if (store.timer.running && android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !store.askedNotes) { store.askedNotes = true; notes.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+    }
+    private val tones = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) @Suppress("DEPRECATION") store.timer.changeSound(r.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)?.takeIf { it != Settings.System.DEFAULT_ALARM_ALERT_URI }?.toString())
+    }
+    fun pickSound() {
+        val i = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM).putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Alarmton").putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true).putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, Settings.System.DEFAULT_ALARM_ALERT_URI).putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, store.timer.sound?.let { Uri.parse(it) } ?: Settings.System.DEFAULT_ALARM_ALERT_URI)
+        runCatching { tones.launch(i) }.onFailure { ui?.toast = "Dein Handy hat keine Auswahl für Töne" }
     }
     fun askCalendar() = calendar.launch(android.Manifest.permission.READ_CALENDAR)
 

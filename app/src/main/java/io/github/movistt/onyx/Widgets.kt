@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -72,7 +74,7 @@ fun Loose(img: ImageBitmap?, title: String, sub: String?, h: Dp) = Row(verticalA
 
 /** Inhalt eines eigenen Widgets. w und h sind die Außenmaße. */
 @Composable
-fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String = "", look: ClockLook = ClockLook(), onAccess: () -> Unit = {}) {
+fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String = "", look: ClockLook = ClockLook(), onTimer: () -> Unit = {}, onAccess: () -> Unit = {}) {
     val q = min(w, h)
     val now = store.now
     Box(Modifier.size(w, h)) {
@@ -206,6 +208,8 @@ fun OwnWidget(store: Store, type: Own, w: Dp, h: Dp, radius: Dp, photo: String =
                 }
             }
             Own.MUSIC -> MusicBody(store, w, h, radius, onAccess)
+            Own.TIMER -> TimerBody(store.timer, q, onTimer)
+            Own.GEAR -> GearBody(store, w, h)
         }
     }
 }
@@ -234,6 +238,72 @@ private fun CalendarBody(now: Calendar, q: Dp) {
         Row(Modifier.weight(1f)) { "MDMDFSS".forEach { cell(it.toString(), soft = true) } }
         for (r in 0 until rows) Row(Modifier.weight(1f)) { for (c in 0..6) { val d = r * 7 + c - lead + 1; cell(if (d in 1..last) d.toString() else "", d == today) } }
     }
+}
+
+/** Restzeit im Ring, darunter Start und Pause. Ein Tipp daneben öffnet die Einstellungen. */
+@Composable
+private fun TimerBody(t: Countdown, q: Dp, flip: () -> Unit) = Box(Modifier.fillMaxSize(), Alignment.Center) {
+    val end = t.end
+    val now by produceState(System.currentTimeMillis(), end) { while (isActive) { value = System.currentTimeMillis(); if (end <= value) break; delay(((end - value) % 1000).let { if (it < 20) it + 1000 else it }) } }
+    val rest = t.rest(if (end > 0) now else 0)
+    Canvas(Modifier.size(q * .8f)) {
+        val st = Stroke(size.width * .05f, cap = StrokeCap.Round)
+        val o = Offset(st.width / 2, st.width / 2)
+        val s = Size(size.width - st.width, size.height - st.width)
+        drawArc(Color(0x2EFFFFFF), 0f, 360f, false, o, s, style = st)
+        val part = if (t.total > 0) (rest / t.total.toFloat()).coerceIn(0f, 1f) else 0f
+        if (part > 0) drawArc(if (t.running) Color.White else Color(0x99FFFFFF), -90f, 360f * part, false, o, s, style = st)
+    }
+    val text = restText(rest)
+    T(text, q * if (text.length > 5) .15f else .2f, Modifier.offset(y = q * -.05f), w = 300, tight = -.04f, color = if (t.running || t.left == 0L) Color.White else Soft)
+    Box(Modifier.offset(y = q * .16f).size(q * .3f).clip(CircleShape).clickable(role = Role.Button, onClick = flip).semantics { contentDescription = if (t.running) "Timer pausieren" else "Timer starten" }, Alignment.Center) { Glyph(if (t.running) "pause-fill" else "play-fill", q * .11f) }
+}
+
+/** Akku des Handys und aller verbundenen Geräte als Ringe. Sie werden so groß, wie es das Feld erlaubt. */
+@Composable
+private fun GearBody(store: Store, w: Dp, h: Dp) {
+    val all = listOf(Charge("Handy", "device-mobile", store.battery)) + store.gear.list
+    if (all.size == 1 && w < h * 1.5f) return Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+        val d = min(w, h) * .46f
+        ChargeRing(all[0], d, store.charging)
+        T("${store.battery} %", d * .27f, Modifier.padding(top = d * .1f), w = 500, tight = -.02f)
+        T(if (store.gear.allowed) "Nur das Handy" else "Tippen für\nKopfhörer und Uhr", d * .16f, Modifier.padding(top = d * .02f), color = Soft, align = TextAlign.Center, lines = 2)
+    }
+    if (all.size == 1) return Row(Modifier.fillMaxSize().padding(horizontal = h * .16f), verticalAlignment = Alignment.CenterVertically) {
+        val d = min(h * .62f, w * .34f)
+        ChargeRing(all[0], d, store.charging)
+        Spacer(Modifier.width(d * .22f))
+        Column {
+            T("${store.battery} %", d * .3f, w = 500, tight = -.02f)
+            T(if (store.gear.allowed) "Kein Gerät verbunden" else "Tippen für Kopfhörer und Uhr", d * .17f, Modifier.padding(top = d * .03f), color = Soft, lines = 2)
+        }
+    }
+    val shown = all.take(if (w > h * 1.6f && h < 160.dp && w < 260.dp) 2 else 4)
+    // Die Aufteilung, bei der die Ringe am größten werden
+    val cols = (1..shown.size).maxBy { c -> min(w / c, h / ((shown.size + c - 1) / c)).value }
+    Column(Modifier.fillMaxSize().padding(horizontal = w * .02f), Arrangement.SpaceEvenly) {
+        for (row in shown.chunked(cols)) Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+            val slot = min(w / cols, h / ((shown.size + cols - 1) / cols))
+            for (c in row) Column(Modifier.semantics(mergeDescendants = true) { contentDescription = "${c.name}: ${c.level?.let { "$it Prozent" } ?: "Akku unbekannt"}" }, horizontalAlignment = Alignment.CenterHorizontally) {
+                ChargeRing(c, slot * .6f, c.glyph == "device-mobile" && store.charging)
+                T(c.level?.let { "$it %" } ?: "–", slot * .135f, Modifier.padding(top = slot * .05f), w = 500)
+            }
+            repeat(cols - row.size) { Spacer(Modifier.width(slot * .6f)) }
+        }
+    }
+}
+
+@Composable
+private fun ChargeRing(c: Charge, d: Dp, plug: Boolean) = Box(Modifier.size(d), Alignment.Center) {
+    Canvas(Modifier.fillMaxSize()) {
+        val st = Stroke(size.width * .085f, cap = StrokeCap.Round)
+        val o = Offset(st.width / 2, st.width / 2)
+        val s = Size(size.width - st.width, size.height - st.width)
+        drawArc(Color(0x2EFFFFFF), 0f, 360f, false, o, s, style = st)
+        c.level?.let { drawArc(Color.White, -90f, 3.6f * it, false, o, s, style = st) }
+    }
+    Glyph(c.glyph, d * .42f)
+    if (plug) Box(Modifier.align(Alignment.TopCenter).offset(y = d * -.06f).size(d * .24f).background(Color(0xFF1C1D22), CircleShape), Alignment.Center) { Glyph("lightning", d * .18f) }
 }
 
 @Composable

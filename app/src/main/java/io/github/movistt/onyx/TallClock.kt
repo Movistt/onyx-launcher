@@ -334,8 +334,16 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
                 m.postTranslate(-o.x, -o.y)
                 m.postScale(1 / g.x, 1 / g.y)
                 // Das Motiv bleibt länger stehen als sein Hintergrund, genauso wie Fronts es zeichnet
-                cut.alpha = (hold(n?.part ?: 0f) * 255).roundToInt()
-                c.drawBitmap(front, m, cut)
+                if (n?.warp != null) {
+                    // Die Berge wandern gerade, also auch der Ausschnitt, den sie verdecken
+                    cut.alpha = 255
+                    m.preScale(front.width / wall.w.toFloat(), front.height / wall.h.toFloat())
+                    c.concat(m)
+                    n.warp.draw(c, front, n.right, if (n.right) n.part else 1 - n.part, cut)
+                } else {
+                    cut.alpha = (hold(n?.part ?: 0f) * 255).roundToInt()
+                    c.drawBitmap(front, m, cut)
+                }
                 c.restore()
             }
         }

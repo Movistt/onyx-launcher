@@ -68,8 +68,10 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     val side = W * .046f
     val cw = (W - 2 * side) / 4
     val dockH = s + H * .0185f
-    val dockY = H - bottom - 2 * dp - dockH
     val dockX = W * .052f
+    /** Abstand nach unten. Zeigt das Handy keine Navigationsleiste, bleibt so viel Luft wie seitlich neben der Leiste. */
+    val foot = maxOf(bottom + 2 * dp, dockX)
+    val dockY = H - foot - dockH
     /** Der freie Streifen zwischen der letzten Reihe und der Leiste. */
     val gapY = dockY - 24 * dp
     val gridTop = top + 6 * dp
@@ -77,7 +79,7 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     val lab = if (names) 19 * dp else 0f
     fun x(c: Int) = side + c * cw + (cw - s) / 2
     /** Oberkante einer Reihe. Die siebte liegt am Platz der Leiste und endet spätestens über der Navigation des Handys. */
-    fun line(r: Int) = min(gridTop + r * ch, H - bottom - 2 * dp)
+    fun line(r: Int) = min(gridTop + r * ch, H - foot)
     fun y(r: Int) = line(r) + (line(r + 1) - line(r) - s - lab) / 2
     fun rect(i: Item): Rect = if (i.page < 0) Rect(Offset(x(i.c), dockY + (dockH - s) / 2), androidx.compose.ui.geometry.Size(s, s))
         else if ((i.kind == Kind.OWN || i.kind == Kind.SHORT) && i.h == 1) Rect(x(i.c), line(i.r) + 6 * dp, x(i.c + i.w - 1) + s, line(i.r + 1) - 6 * dp)

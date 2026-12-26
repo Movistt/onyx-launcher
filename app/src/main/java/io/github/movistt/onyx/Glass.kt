@@ -82,8 +82,8 @@ half4 main(float2 p) {
 }
 """
 
-/** Der Hintergrund einer Nachbarseite und wie weit er beim Wischen schon zu sehen ist. */
-class Next(val wall: Wall, val part: Float)
+/** Der Hintergrund einer Nachbarseite und wie weit er beim Wischen schon zu sehen ist. right: Sie liegt rechts. warp: Er geht in ihn über, statt zu überblenden. */
+class Next(val wall: Wall, val part: Float, val warp: Warp? = null, val right: Boolean = true)
 
 @RequiresApi(33)
 private class Behind(private val shader: RuntimeShader, wall: Wall, haze: Float) {

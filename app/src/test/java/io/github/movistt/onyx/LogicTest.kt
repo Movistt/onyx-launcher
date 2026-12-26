@@ -64,6 +64,26 @@ class LogicTest {
         assertEquals(setOf(0), setOf(0, 1).compact(listOf(0)))
         assertEquals(setOf(0), setOf(0).compact(emptyList()))
     }
+    @Test fun timerText() {
+        assertEquals("10:00", restText(600_000)); assertEquals("0:01", restText(1)); assertEquals("0:00", restText(0)); assertEquals("1:00:05", restText(3_605_000)); assertEquals("9:59", restText(598_500))
+    }
+    @Test fun geraete() {
+        assertEquals("earbuds", gearGlyph("CMF Buds Pro 2", 1024, 1028)); assertEquals("headphones", gearGlyph("WH-1000XM5", 1024, 1048)); assertEquals("watch", gearGlyph("CMF Watch Pro", 7936, 7936))
+        assertEquals("speaker-high", gearGlyph("JBL Flip", 1024, 1044)); assertEquals("bluetooth", gearGlyph("Drucker", 1536, 1664))
+    }
+    @Test fun aehnlicheBilder() {
+        val w = 64; val h = 142
+        fun hill(top: Float, dx: Float, light: Float) = FloatArray(w * h) { val x = it % w - 32f - dx; val y = it / w; light * if (y > top + kotlin.math.abs(x) * 1.3f) .1f else if (y > 100 + 6 * kotlin.math.sin(x / 5)) .2f else .5f }
+        val m = match(hill(40f, 0f, 1f), hill(48f, 8f, .6f), w, h)
+        assertTrue("ähnlich: ${m.like}", m.like > ALIKE)
+        // In der Mitte wandert der Gipfel nach rechts unten, der Rückweg führt zurück
+        val i = (9 * (Flow.COLS + 1) + 7) * 2
+        assertTrue("${m.flow.go[i]} ${m.flow.go[i + 1]}", m.flow.go[i] > .06f && m.flow.go[i + 1] > .02f)
+        assertTrue(m.flow.back[i] < -.06f)
+        val r = java.util.Random(1)
+        fun dots() = FloatArray(w * h).also { a -> repeat(14) { val x = r.nextInt(w); val y = r.nextInt(h); val s = 4 + r.nextInt(12); val v = r.nextFloat(); for (j in a.indices) if ((j % w - x) * (j % w - x) + (j / w - y) * (j / w - y) < s * s) a[j] = v } }
+        repeat(4) { assertTrue(match(dots(), dots(), w, h).like < ALIKE) }
+    }
     @Test fun leereSeiten() {
         val a = Item(1, Kind.APP, 0, 0, 0); val b = Item(2, Kind.APP, 2, 0, 0)
         assertEquals(listOf(0, 1, 2), listOf(a, b).used(setOf(1)))
