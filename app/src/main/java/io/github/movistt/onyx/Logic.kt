@@ -172,21 +172,39 @@ data class Item(
     val key: String = "", val kids: List<String> = emptyList(), val name: String = "", val glyph: String = "", val wid: Int = 0,
 )
 
+/** Reihen einer Seite. Ohne Leiste kommt unten eine dazu, an ihrem Platz. */
 const val ROWS = 6
+fun Set<Int>.rows(page: Int) = if (page in this) ROWS + 1 else ROWS
 const val COLS = 4
 
-fun List<Item>.fits(page: Int, r: Int, c: Int, w: Int, h: Int, except: Long = -1): Boolean {
-    if (r < 0 || c < 0 || c + w > COLS || r + h > (if (page < 0) 1 else ROWS) || (page < 0 && h * w > 1)) return false
+/** bare sind die Seiten ohne Leiste. */
+fun List<Item>.fits(page: Int, r: Int, c: Int, w: Int, h: Int, except: Long = -1, bare: Set<Int> = emptySet()): Boolean {
+    if (r < 0 || c < 0 || c + w > COLS || r + h > (if (page < 0) 1 else bare.rows(page)) || (page < 0 && h * w > 1)) return false
     return none { it.id != except && it.page == page && it.r < r + h && r < it.r + it.h && it.c < c + w && c < it.c + it.w }
 }
 
 /** Erstes freies Feld ab einer Seite. Hinter der letzten Seite beginnt eine neue. */
-fun List<Item>.free(from: Int, w: Int, h: Int): Triple<Int, Int, Int> {
+fun List<Item>.free(from: Int, w: Int, h: Int, bare: Set<Int> = emptySet()): Triple<Int, Int, Int> {
     var p = maxOf(0, from)
     while (true) {
-        for (r in 0..ROWS - h) for (c in 0..COLS - w) if (fits(p, r, c, w, h)) return Triple(p, r, c)
+        for (r in 0..bare.rows(p) - h) for (c in 0..COLS - w) if (fits(p, r, c, w, h, bare = bare)) return Triple(p, r, c)
         p++
     }
+}
+
+/**
+ * Räumt die unterste Reihe einer Seite, damit die Leiste dort wieder Platz hat. Jedes Feld rückt in seiner Spalte so wenig wie
+ * möglich nach oben, sonst auf das nächste freie Feld. bare sind die Seiten, die danach noch ohne Leiste sind.
+ */
+fun List<Item>.lift(page: Int, bare: Set<Int>): List<Item> {
+    val low = filter { it.page == page && it.r + it.h > ROWS }
+    var l = this - low.toSet()
+    for (i in low.sortedByDescending { it.w * it.h }) {
+        val h = minOf(i.h, ROWS)
+        val (p, r, c) = (ROWS - h downTo 0).firstOrNull { l.fits(page, it, i.c, i.w, h) }?.let { Triple(page, it, i.c) } ?: l.free(page, i.w, h, bare)
+        l = l + i.copy(page = p, r = r, c = c, h = h)
+    }
+    return l
 }
 
 /** Entfernt leere Seiten und rückt die übrigen auf. */

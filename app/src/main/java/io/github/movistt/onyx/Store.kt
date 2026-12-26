@@ -89,7 +89,16 @@ class Store(val ctx: Context) {
     /** Seiten, auf denen die Leiste unten ausgeblendet ist. */
     var bare by mutableStateOf(prefs.getStringSet("bare", emptySet())!!.mapNotNull { it.toIntOrNull() }.toSet()); private set
     fun dockOn(page: Int) = page !in bare
-    fun showDock(page: Int, on: Boolean) = keepBare(if (on) bare - page else bare + page)
+    /** Ohne Leiste hat die Seite unten eine Reihe mehr. Kommt die Leiste zurück, rückt auf, was dort lag. Gibt die Seite zurück, falls etwas auf eine andere musste. */
+    fun showDock(page: Int, on: Boolean): Int? {
+        keepBare(if (on) bare - page else bare + page)
+        if (!on) return null
+        val l = items.lift(page, bare)
+        val away = l.filter { n -> n.page != page && items.any { it.id == n.id && it.page == page } }.maxOfOrNull { it.page }
+        if (l != items) update(l)
+        return away
+    }
+    fun fits(page: Int, r: Int, c: Int, w: Int, h: Int, except: Long = -1) = items.fits(page, r, c, w, h, except, bare)
     private fun keepBare(s: Set<Int>) { if (s != bare) { bare = s; prefs.edit().putStringSet("bare", s.map { it.toString() }.toSet()).apply() } }
     private var walls by mutableStateOf<WallSet?>(null)
     val wall get() = wallAt(0)
@@ -299,15 +308,15 @@ class Store(val ctx: Context) {
     fun addApps(keys: List<String>, page: Int, to: List<Item> = items): Int {
         var l = to
         // Passen nicht alle auf eine reine Widget-Seite, bleiben sie zusammen und starten auf der nächsten
-        val open = (0 until ROWS).sumOf { r -> (0 until COLS).count { c -> l.fits(page, r, c, 1, 1) } }
+        val open = (0 until bare.rows(page)).sumOf { r -> (0 until COLS).count { c -> l.fits(page, r, c, 1, 1, bare = bare) } }
         val from = if (open < keys.size && l.none { it.page == page && it.kind != Kind.OWN && it.kind != Kind.EXT }) page + 1 else page
         var last = from
-        for (k in keys) { val (p, r, c) = l.free(from, 1, 1); l = l + Item((l.maxOfOrNull { it.id } ?: 100L) + 1, Kind.APP, p, r, c, key = k); last = p }
+        for (k in keys) { val (p, r, c) = l.free(from, 1, 1, bare); l = l + Item((l.maxOfOrNull { it.id } ?: 100L) + 1, Kind.APP, p, r, c, key = k); last = p }
         update(l)
         return last.coerceAtMost(pages - 1)
     }
     fun addWidget(page: Int, kind: Kind, w: Int, h: Int, key: String = "", wid: Int = 0, name: String = "", glyph: String = ""): Int {
-        val (p, r, c) = items.free(page, w, h)
+        val (p, r, c) = items.free(page, w, h, bare)
         update(items + Item(newId(), kind, p, r, c, w, h, key = key, wid = wid, name = name, glyph = glyph))
         return p.coerceAtMost(pages - 1)
     }
@@ -338,7 +347,7 @@ class Store(val ctx: Context) {
     fun moveTo(ids: Set<Long>, page: Int): Int {
         var l = items.filterNot { it.id in ids }
         var last = page
-        items.filter { it.id in ids }.forEach { i -> val (p, r, c) = l.free(page, 1, 1); l = l + i.copy(page = p, r = r, c = c); last = p }
+        items.filter { it.id in ids }.forEach { i -> val (p, r, c) = l.free(page, 1, 1, bare); l = l + i.copy(page = p, r = r, c = c); last = p }
         update(l)
         return last.coerceAtMost(pages - 1)
     }
@@ -364,7 +373,7 @@ class Store(val ctx: Context) {
     fun nextClock(i: Item) {
         val next = when (Own.valueOf(i.key)) { Own.TALL -> Own.ROUND; Own.ROUND -> Own.CLOCK; Own.CLOCK -> Own.WORDS; else -> Own.TALL }
         val rest = items - i
-        val (p, r, c) = if (rest.fits(i.page, i.r, i.c, next.w, next.h)) Triple(i.page, i.r, i.c) else if (rest.fits(i.page, i.r, 0, next.w, next.h)) Triple(i.page, i.r, 0) else rest.free(i.page, next.w, next.h)
+        val (p, r, c) = if (rest.fits(i.page, i.r, i.c, next.w, next.h, bare = bare)) Triple(i.page, i.r, i.c) else if (rest.fits(i.page, i.r, 0, next.w, next.h, bare = bare)) Triple(i.page, i.r, 0) else rest.free(i.page, next.w, next.h, bare)
         update(rest + i.copy(key = next.name, w = next.w, h = next.h, page = p, r = r, c = c))
     }
 

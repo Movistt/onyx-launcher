@@ -70,15 +70,17 @@ data class Geo(val W: Float, val H: Float, val top: Float, val bottom: Float, va
     val dockH = s + H * .0185f
     val dockY = H - bottom - 2 * dp - dockH
     val dockX = W * .052f
-    /** Höhe der Seitenpunkte, die nur beim Wischen erscheinen. */
-    val dotsY = dockY - 24 * dp
+    /** Der freie Streifen zwischen der letzten Reihe und der Leiste. */
+    val gapY = dockY - 24 * dp
     val gridTop = top + 6 * dp
-    val ch = (dotsY - 12 * dp - gridTop) / ROWS
+    val ch = (gapY - 12 * dp - gridTop) / ROWS
     val lab = if (names) 19 * dp else 0f
     fun x(c: Int) = side + c * cw + (cw - s) / 2
-    fun y(r: Int) = gridTop + r * ch + (ch - s - lab) / 2
+    /** Oberkante einer Reihe. Die siebte liegt am Platz der Leiste und endet spätestens über der Navigation des Handys. */
+    fun line(r: Int) = min(gridTop + r * ch, H - bottom - 2 * dp)
+    fun y(r: Int) = line(r) + (line(r + 1) - line(r) - s - lab) / 2
     fun rect(i: Item): Rect = if (i.page < 0) Rect(Offset(x(i.c), dockY + (dockH - s) / 2), androidx.compose.ui.geometry.Size(s, s))
-        else if ((i.kind == Kind.OWN || i.kind == Kind.SHORT) && i.h == 1) Rect(x(i.c), gridTop + i.r * ch + 6 * dp, x(i.c + i.w - 1) + s, gridTop + (i.r + 1) * ch - 6 * dp)
+        else if ((i.kind == Kind.OWN || i.kind == Kind.SHORT) && i.h == 1) Rect(x(i.c), line(i.r) + 6 * dp, x(i.c + i.w - 1) + s, line(i.r + 1) - 6 * dp)
         else Rect(x(i.c), y(i.r), x(i.c + i.w - 1) + s, y(i.r + i.h - 1) + s)
 }
 

@@ -352,8 +352,7 @@ private fun FreeMenu(ui: Ui, geo: Geo, o: Over.Free) {
         Act("check-circle", "Mehrere auswählen") { ui.over = null; ui.sel = emptySet() },
         Act(if (dock) "eye-slash" else "eye", if (dock) "Leiste hier ausblenden" else "Leiste hier einblenden") {
             ui.over = null
-            ui.store.showDock(ui.page, !dock)
-            if (dock) ui.toast = "Länger drücken holt die Leiste zurück"
+            ui.dock(ui.page, !dock)
         },
         Act("image", "Hintergrund und Einstellungen") { ui.over = Over.Options },
     ))
@@ -802,8 +801,10 @@ private fun ResizeBar(ui: Ui, geo: Geo, o: Over.Resize) {
     val d = LocalDensity.current
     Scrim(ui)
     Box(Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.size(with(d) { r.width.toDp() }, with(d) { r.height.toDp() }).border(2.dp, Color.White, RoundedCornerShape(with(d) { (geo.s * .36f).toDp() })))
-    fun set(w: Int, h: Int) { if (i.kind == Kind.OWN && (w < 2 || h < 2)) ui.toast = "Kleiner geht die Uhr nicht" else if (w > 0 && h > 0 && store.items.fits(i.page, i.r, i.c, w, h, i.id)) store.replace(i.copy(w = w, h = h)) else ui.toast = "Dafür ist hier kein Platz" }
-    Box(Modifier.fillMaxSize().navigationBarsPadding().padding(12.dp), Alignment.BottomCenter) {
+    fun set(w: Int, h: Int) { if (i.kind == Kind.OWN && (w < 2 || h < 2)) ui.toast = "Kleiner geht die Uhr nicht" else if (w > 0 && h > 0 && store.fits(i.page, i.r, i.c, w, h, i.id)) store.replace(i.copy(w = w, h = h)) else ui.toast = "Dafür ist hier kein Platz" }
+    // Liegt das Widget ganz unten, steht das Feld oben und verdeckt es nicht
+    val low = remember { i.r + i.h > ROWS }
+    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp), if (low) Alignment.TopCenter else Alignment.BottomCenter) {
         Row(Modifier.background(Color(0xFA131316), CircleShape).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             @Composable fun step(name: String, n: Int, f: (Int) -> Unit) {
                 Box(Modifier.size(44.dp).clip(CircleShape).clickable { f(n - 1) }.semantics { contentDescription = "$name kleiner" }, Alignment.Center) { Glyph("minus-circle", 24.dp) }
@@ -848,9 +849,10 @@ private fun TunePanel(ui: Ui, geo: Geo, o: Over.Tune) {
         val l = look.copy(size = size, high = ratio)
         val room = { h: Int -> geo.rect(i.copy(w = w, h = h)) }
         val need = l.top(room(2).width) + ratio * l.digit(room(2).width)
-        val want = (2..ROWS).firstOrNull { room(it).height >= need - 1 } ?: ROWS
+        val rows = store.bare.rows(i.page)
+        val want = (2..rows).firstOrNull { room(it).height >= need - 1 } ?: rows
         // Wird sie am rechten Rand breiter, rückt sie nach links
-        val (h, c) = (want downTo 2).firstNotNullOfOrNull { n -> (minOf(i.c, COLS - w) downTo 0).firstOrNull { c -> (w > i.w || c == i.c) && store.items.fits(i.page, i.r, c, w, n, i.id) }?.let { n to it } } ?: return false
+        val (h, c) = (want downTo 2).firstNotNullOfOrNull { n -> (minOf(i.c, COLS - w) downTo 0).firstOrNull { c -> (w > i.w || c == i.c) && store.fits(i.page, i.r, c, w, n, i.id) }?.let { n to it } } ?: return false
         full = h < want
         store.replace(i.copy(w = w, h = h, c = c, glyph = l.copy(high = if (full) l.copy(high = ratio).fit(room(h).width, room(h).height).coerceAtLeast(CLOCK_LOW) else ratio).toString()))
         return true
@@ -876,7 +878,7 @@ private fun TunePanel(ui: Ui, geo: Geo, o: Over.Tune) {
             }
             if (full) T("Mehr geht nur mit freiem Platz unter der Uhr.", 13.dp, Modifier.padding(horizontal = 22.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = Soft, lines = 2, system = true)
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), Arrangement.spacedBy(8.dp)) {
-                Button("Zurücksetzen", false, Modifier.weight(1f)) { full = false; store.replace(i.copy(glyph = "", h = (3 downTo 2).firstOrNull { store.items.fits(i.page, i.r, i.c, i.w, it, i.id) } ?: i.h)) }
+                Button("Zurücksetzen", false, Modifier.weight(1f)) { full = false; store.replace(i.copy(glyph = "", h = (3 downTo 2).firstOrNull { store.fits(i.page, i.r, i.c, i.w, it, i.id) } ?: i.h)) }
                 Button("Fertig", true, Modifier.weight(1f)) { ui.over = null }
             }
         }
@@ -946,7 +948,7 @@ private fun Options(ui: Ui) = Sheet(ui, "Einstellungen", true) {
         Line("lock-simple", "Auf den Sperrbildschirm legen", "Ersetzt dort dein jetziges Bild") { store.lockWall(page ?: ui.page) { ok -> ui.toast = if (ok) "Liegt jetzt auf dem Sperrbildschirm" else "Das hat nicht geklappt" } }
         Slide("Glas-Durchsichtigkeit", "${(store.clear * 100).roundToInt()} %", store.clear) { store.changeClear(it) }
         Head("Leiste unten")
-        for (p in 0 until store.pages) Line(if (store.dockOn(p)) "eye" else "eye-slash", "Auf Seite ${p + 1} zeigen", end = { Switch(store.dockOn(p)) }) { store.showDock(p, !store.dockOn(p)) }
+        for (p in 0 until store.pages) Line(if (store.dockOn(p)) "eye" else "eye-slash", "Auf Seite ${p + 1} zeigen", if (store.dockOn(p)) null else "Dafür eine Reihe mehr", end = { Switch(store.dockOn(p)) }) { ui.dock(p, !store.dockOn(p)) }
         Head("Start")
         Line("tag", "App-Namen anzeigen", end = { Switch(store.showNames) }) { store.changeNames(!store.showNames) }
         Line("eye-slash", "Ausgeblendete Apps", if (store.hidden.isEmpty()) "Keine" else "${store.hidden.size}") { ui.over = Over.HiddenApps }

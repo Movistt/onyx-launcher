@@ -16,8 +16,8 @@ android {
         applicationId = "io.github.movistt.onyx"
         minSdk = 31
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.11.2"
+        versionCode = 18
+        versionName = "1.12.0"
     }
     signingConfigs {
         if (signing.exists()) create("onyx") {

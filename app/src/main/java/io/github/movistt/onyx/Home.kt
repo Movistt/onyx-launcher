@@ -126,6 +126,12 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     fun come() { if (near < 1f && coming?.isActive != true && store.wall != null) coming = scope.launch { animate(near, 1f, 0f, tween(340, easing = CubicBezierEasing(.2f, 0f, 0f, 1f))) { v, _ -> near = v } } }
     val page get() = pager.currentPage.coerceIn(0, store.pages - 1)
 
+    /** Leiste einer Seite ein- oder ausblenden, mit Hinweis, was dabei mit der untersten Reihe geschieht. */
+    fun dock(p: Int, on: Boolean) {
+        val away = store.showDock(p, on)
+        if (!on) toast = "Unten ist jetzt Platz für eine Reihe mehr" else if (away != null) toast = "Was nicht passte, liegt auf Seite ${away + 1}"
+    }
+
     fun buzz(kind: Int = HapticFeedbackConstants.LONG_PRESS) { view.performHapticFeedback(kind) }
     fun go(p: Int) = scope.launch { delay(30); pager.animateScrollToPage(p.coerceIn(0, max(0, pager.pageCount - 1)), animationSpec = tween(420, easing = FastOutSlowInEasing)) }
 
@@ -248,7 +254,6 @@ fun HomeScreen(ui: Ui) {
                         }, at = null)
                     }
                 }
-                if (ui.sel == null) Dots(ui, geo, store.pages)
             }
         }
 
@@ -267,7 +272,7 @@ fun HomeScreen(ui: Ui) {
         AppMenu(ui)
         Above(ui, geo)
         ui.toast?.let { t ->
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.dotsY + 8 * geo.dp)).background(Panel, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = px(geo.H - geo.gapY + 8 * geo.dp)).background(Panel, CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }) { T(t, 14.dp, w = 500, system = true) }
         }
     }
 }
@@ -323,28 +328,18 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)?
     }
 }
 
-/** Seitenpunkte, nur beim Wischen zu sehen. */
-@Composable
-private fun Dots(ui: Ui, geo: Geo, pages: Int) {
-    val show by animateFloatAsState(if (pages > 1 && ui.pager.isScrollInProgress) 1f else 0f, tween(260), label = "punkte")
-    if (show > .01f) Row(Modifier.offset { IntOffset(0, geo.dotsY.roundToInt()) }.fillMaxWidth().height(12.dp).graphicsLayer { alpha = show }, Arrangement.Center, Alignment.CenterVertically) {
-        repeat(pages) { Box(Modifier.padding(horizontal = 4.dp).size(7.dp).background(if (it == ui.pager.currentPage) Color.White else Color(0x66FFFFFF), CircleShape)) }
-    }
-}
-
 /**
  * Wie weit die Leiste zu sehen ist, 1 = ganz und 0 = unter dem Bildschirmrand. Zwischen zwei Seiten folgt sie dem Finger.
- * Beim Ziehen einer App kommt sie überall hervor, damit man die App hineinlegen kann.
+ * Auf Seiten ohne Leiste bleibt sie auch beim Ziehen weg, dort gehört der Platz der untersten Reihe.
  */
 @Composable
 private fun dockShow(ui: Ui, pos: () -> Float): () -> Float {
     val each = List(ui.pager.pageCount) { p -> key(p) { animateFloatAsState(if (ui.store.dockOn(p)) 1f else 0f, tween(460, easing = FastOutSlowInEasing), label = "leiste") } }
-    val held = animateFloatAsState(if (ui.drag?.item?.let { it.w * it.h == 1 } == true) 1f else 0f, tween(320, easing = FastOutSlowInEasing), label = "ziehen")
     return {
         val at = pos().coerceIn(0f, each.lastIndex.toFloat())
         val a = each[at.toInt()].value
         val b = each.getOrNull(at.toInt() + 1)?.value ?: a
-        max(held.value, a + (b - a) * (at % 1))
+        a + (b - a) * (at % 1)
     }
 }
 
@@ -363,7 +358,7 @@ private fun DockGlass(ui: Ui, geo: Geo, pos: () -> Float, sunk: () -> Float) {
     pane(a) { 1f }
     if (b != null && b !== a) pane(b) { (pos() - left).coerceIn(0f, 1f) }
     // Suche für die Sprachausgabe, alle anderen wischen nach oben
-    Box(Modifier.offset { IntOffset(spot.x.roundToInt(), geo.dotsY.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, 1.dp).semantics { contentDescription = "Apps suchen"; role = Role.Button; onClick { ui.over = Over.Search; true } })
+    Box(Modifier.offset { IntOffset(spot.x.roundToInt(), geo.gapY.roundToInt()) }.size(with(d) { (geo.W - 2 * geo.dockX).toDp() }, 1.dp).semantics { contentDescription = "Apps suchen"; role = Role.Button; onClick { ui.over = Over.Search; true } })
 }
 
 @Composable
@@ -390,7 +385,7 @@ private fun SelectBar(ui: Ui, geo: Geo, sel: Set<Long>) {
     val store = ui.store
     val d = LocalDensity.current
     fun need(n: Int, f: () -> Unit) { if (sel.size < n) ui.toast = if (n > 1) "Wähle mindestens zwei Apps" else "Tipp zuerst Apps an" else f() }
-    Row(Modifier.offset { IntOffset(geo.dockX.roundToInt(), (geo.dockY - 50 * geo.dp).roundToInt()) }.width(with(d) { (geo.W - 2 * geo.dockX).toDp() }).height(46.dp).background(Panel, CircleShape).padding(start = 14.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    Row(Modifier.offset { IntOffset(geo.dockX.roundToInt(), (geo.dockY - (if (store.dockOn(ui.page)) 50 else 59) * geo.dp).roundToInt()) }.width(with(d) { (geo.W - 2 * geo.dockX).toDp() }).height(46.dp).background(Panel, CircleShape).padding(start = 14.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         T("${sel.size} gewählt", 13.dp, w = 500)
         @Composable fun act(t: String, f: () -> Unit) = Box(Modifier.fillMaxHeight().clickable(onClick = f).padding(horizontal = 6.dp), Alignment.Center) { T(t, 13.dp, w = 600) }
         act("Ordner") { need(2) {
@@ -419,7 +414,7 @@ private fun EdgePaging(ui: Ui, geo: Geo) {
 // ---------- Tippen, Halten, Ziehen, Wischen
 
 fun Ui.hit(p: Offset, g: Geo): Item? = store.items.firstOrNull { i ->
-    (if (i.page < 0) drag != null || store.dockOn(pager.currentPage) else i.page == pager.currentPage) && g.rect(i).let { r -> if (i.w * i.h == 1) Rect(r.left - (g.cw - g.s) / 2, r.top - 8 * g.dp, r.right + (g.cw - g.s) / 2, r.bottom + g.lab + 8 * g.dp) else r }.contains(p)
+    (if (i.page < 0) store.dockOn(pager.currentPage) else i.page == pager.currentPage) && g.rect(i).let { r -> if (i.w * i.h == 1) Rect(r.left - (g.cw - g.s) / 2, r.top - 8 * g.dp, r.right + (g.cw - g.s) / 2, r.bottom + g.lab + 8 * g.dp) else r }.contains(p)
 }
 
 fun Ui.tap(i: Item, g: Geo) {
@@ -460,9 +455,9 @@ private fun Ui.drop(g: Geo) {
         return
     }
     val c = ((d.rect.left + at.x - d.start.x - g.x(0)) / g.cw).roundToInt().coerceIn(0, COLS - i.w)
-    if (i.w * i.h == 1 && at.y > g.dockY) { if (l.fits(-1, 0, c, 1, 1, i.id)) store.replace(i.copy(page = -1, r = 0, c = c)); return }
-    val r = ((d.rect.top + at.y - d.start.y - g.y(0)) / g.ch).roundToInt().coerceIn(0, ROWS - i.h)
-    if (l.fits(p, r, c, i.w, i.h, i.id)) { store.replace(i.copy(page = p, r = r, c = c)); go(p) }
+    if (i.w * i.h == 1 && at.y > g.dockY && store.dockOn(p)) { if (l.fits(-1, 0, c, 1, 1, i.id)) store.replace(i.copy(page = -1, r = 0, c = c)); return }
+    val r = ((d.rect.top + at.y - d.start.y - g.y(0)) / g.ch).roundToInt().coerceIn(0, store.bare.rows(p) - i.h)
+    if (store.fits(p, r, c, i.w, i.h, i.id)) { store.replace(i.copy(page = p, r = r, c = c)); go(p) }
 }
 
 /**

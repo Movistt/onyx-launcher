@@ -64,6 +64,21 @@ class LogicTest {
         assertEquals(setOf(0), setOf(0, 1).compact(listOf(0)))
         assertEquals(setOf(0), setOf(0).compact(emptyList()))
     }
+    @Test fun reiheOhneLeiste() {
+        val full = (0 until 24).map { Item(it.toLong(), Kind.APP, 0, it / 4, it % 4) }
+        assertFalse(emptyList<Item>().fits(0, 6, 0, 1, 1))
+        assertTrue(emptyList<Item>().fits(0, 6, 0, 1, 1, bare = setOf(0)))
+        assertFalse(emptyList<Item>().fits(0, 7, 0, 1, 1, bare = setOf(0)))
+        assertFalse(emptyList<Item>().fits(1, 6, 0, 1, 1, bare = setOf(0)))
+        assertEquals(Triple(0, 6, 0), full.free(0, 1, 1, setOf(0)))
+        // Leiste kommt zurück: gleiche Spalte zuerst, Großes wird höchstens so hoch wie die Seite, volle Seiten geben weiter
+        val a = Item(90, Kind.APP, 0, 6, 2); val b = Item(91, Kind.OWN, 0, 5, 0, 2, 2)
+        assertEquals(listOf(a.copy(r = 5), b.copy(r = 4)), listOf(a, b).lift(0, emptySet()).sortedBy { it.id })
+        assertEquals(listOf(b.copy(r = 0, h = 6)), listOf(b.copy(r = 0, h = 7)).lift(0, emptySet()))
+        assertEquals(a.copy(page = 1, r = 0, c = 0), (full + a).lift(0, emptySet()).last())
+        assertEquals(full.toSet(), (full + a).lift(0, emptySet()).filter { it.page == 0 }.toSet())
+        assertEquals(full, full.lift(0, emptySet()))
+    }
     @Test fun himmelUndMotiv() {
         // blauer Verlauf, darunter ein dunkler Berg mit Gipfel in der Mitte
         val w = 120; val h = 240
