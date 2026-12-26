@@ -698,7 +698,8 @@ private fun SymbolSheet(ui: Ui, o: Over.Symbols) = Sheet(ui, "Symbol wählen", t
 @Composable
 private fun MoveSheet(ui: Ui, o: Over.Move) {
     val store = ui.store
-    val app = store.app(o.key) ?: return
+    val app = store.app(o.key)
+    if (app == null) { LaunchedEffect(Unit) { ui.over = null }; return }
     val menu = { ui.over = Over.Search }
     val now = store.cubes().firstOrNull { c -> c.second.any { it.key == o.key } }?.first
     Sheet(ui, "${store.nameOf(app)} einsortieren", close = menu) {
@@ -717,7 +718,7 @@ private fun FillSheet(ui: Ui, o: Over.Fill) {
     val menu = { ui.over = Over.Search }
     Sheet(ui, "Apps in ${store.cubeName(o.cube)}", true, menu) {
         BackHandler { menu() }
-        PickApps(ui, { if (it == 0) if (store.isOwn(o.cube)) "Leer lassen" else "Mindestens eine App wählen" else if (it == 1) "Fertig, 1 App" else "Fertig, $it Apps" }, remember { store.cubes().firstOrNull { it.first == o.cube }?.second.orEmpty().map { it.key }.toSet() }, { it.key !in store.hidden }) { l -> store.fill(o.cube, l.toSet()); menu() }
+        PickApps(ui, { if (it == 0) if (store.isOwn(o.cube)) "Leer lassen" else "Mindestens eine App wählen" else if (it == 1) "Fertig, 1 App" else "Fertig, $it Apps" }, remember { store.cubes().firstOrNull { it.first == o.cube }?.second.orEmpty().map { it.key }.toSet() }, { it.key !in store.hidden }) { l -> if (l.isNotEmpty() || store.isOwn(o.cube)) { store.fill(o.cube, l.toSet()); menu() } }
     }
 }
 

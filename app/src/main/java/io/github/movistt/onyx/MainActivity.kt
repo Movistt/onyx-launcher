@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
     private var pending = 0
     private var pendingPage = 0
 
-    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { if (photoFor < 0) store.photoWall(u, photoPage.takeIf { it >= 0 }) else store.photoFor(photoFor, u) } }
+    private val photo = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) { val fail = { ui?.toast = "Das Foto lässt sich nicht laden" }; if (photoFor < 0) store.photoWall(u, photoPage.takeIf { it >= 0 }, fail) else store.photoFor(photoFor, u, fail) } }
     private val bind = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == Activity.RESULT_OK) configure() else dropPending() }
     private val simple = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 

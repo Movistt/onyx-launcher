@@ -122,6 +122,8 @@ class Store(val ctx: Context) {
         Brands.load(ctx)
         Digits.face = ctx.resources.getFont(R.font.inter)
         goCalm()
+        // Bis 1.11.1 blieben Hintergründe von Seiten übrig, die es nicht mehr gibt
+        if (pageWalls.keys.any { it >= pages }) keepPageWalls(pageWalls.filterKeys { it < pages })
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
             override fun onPackageAdded(p: String, u: UserHandle) = refreshApps()
@@ -134,8 +136,11 @@ class Store(val ctx: Context) {
 
     // ---------- Apps
 
+    private var listing: Job? = null
     private fun refreshApps() {
-        scope.launch {
+        // Nur die neueste Abfrage zählt, sonst könnte eine ältere, langsamere sie überschreiben
+        listing?.cancel()
+        listing = scope.launch {
             val um = ctx.getSystemService(UserManager::class.java)
             val list = withContext(Dispatchers.IO) {
                 val order = Collator.getInstance(Locale.GERMAN)
@@ -259,7 +264,7 @@ class Store(val ctx: Context) {
         val clean = l.mapNotNull { if (it.kind != Kind.FOLDER) it else when (it.kids.size) { 0 -> null; 1 -> it.copy(kind = Kind.APP, key = it.kids[0], kids = emptyList(), name = "", glyph = ""); else -> it } }.let { kept ->
             // Fällt eine leere Seite weg, wandern Hintergründe und ausgeblendete Leisten der folgenden Seiten mit
             val used = kept.filter { it.page >= 0 }.map { it.page }.distinct().sorted()
-            if (pageWalls.isNotEmpty() && used.isNotEmpty() && used != used.indices.toList()) {
+            if (used.isNotEmpty() && (used != used.indices.toList() || pageWalls.keys.any { it !in used })) {
                 keepPageWalls(pageWalls.filterKeys { it in used }.mapKeys { used.indexOf(it.key) })
                 walls = walls?.let { WallSet(it.base, pageWalls, it.img) }
             }
@@ -268,9 +273,11 @@ class Store(val ctx: Context) {
         }
         val lost = items.filter { o -> o.kind == Kind.EXT && clean.none { it.wid == o.wid } }
         val gone = items.filter { o -> o.kind == Kind.SHORT && clean.none { it.id == o.id } }
+        val pics = items.filter { o -> o.kind == Kind.OWN && o.key == Own.PHOTO.name && o.name.isNotEmpty() && clean.none { it.name == o.name } }
         items = clean
         lost.forEach { host.deleteAppWidgetId(it.wid) }
         gone.forEach { shortFile(it).delete() }
+        pics.forEach { File(ctx.filesDir, it.name).delete() }
         gone.mapNotNull { app(it.key) }.distinct().forEach { pin(it) }
         prefs.edit().putString("items", JSONArray(clean.map { i ->
             JSONObject().put("id", i.id).put("kind", i.kind.name).put("p", i.page).put("r", i.r).put("c", i.c).put("w", i.w).put("h", i.h)
@@ -289,8 +296,8 @@ class Store(val ctx: Context) {
     fun newId() = (items.maxOfOrNull { it.id } ?: 100L).coerceAtLeast(100L) + 1
 
     /** Legt Apps der Reihe nach auf die nächsten freien Felder. Gibt die Seite der letzten zurück. */
-    fun addApps(keys: List<String>, page: Int): Int {
-        var l = items
+    fun addApps(keys: List<String>, page: Int, to: List<Item> = items): Int {
+        var l = to
         // Passen nicht alle auf eine reine Widget-Seite, bleiben sie zusammen und starten auf der nächsten
         val open = (0 until ROWS).sumOf { r -> (0 until COLS).count { c -> l.fits(page, r, c, 1, 1) } }
         val from = if (open < keys.size && l.none { it.page == page && it.kind != Kind.OWN && it.kind != Kind.EXT }) page + 1 else page
@@ -327,7 +334,7 @@ class Store(val ctx: Context) {
         val into = l.firstOrNull { it.kind == Kind.FOLDER }
         update(items.filterNot { it.id in ids } + Item(at.id, Kind.FOLDER, at.page, at.r, at.c, kids = l.flatMap { if (it.kind == Kind.FOLDER) it.kids else listOf(it.key) }.distinct(), name = into?.name ?: "Ordner", glyph = into?.glyph ?: "folder-open"))
     }
-    fun dissolve(f: Item) { update(items - f); addApps(f.kids, maxOf(0, f.page).coerceAtMost(pages - 1)) }
+    fun dissolve(f: Item) { addApps(f.kids, maxOf(0, f.page), items - f) }
     fun moveTo(ids: Set<Long>, page: Int): Int {
         var l = items.filterNot { it.id in ids }
         var last = page
@@ -408,16 +415,16 @@ class Store(val ctx: Context) {
             for (n in names) img[n]?.takeIf { !it.ready }?.let { x -> img[n] = withContext(Dispatchers.Default) { Walls.withMask(ctx, n, x) }; walls = WallSet(base, own, img.toMap()) }
         }
     }
-    fun photoWall(u: Uri, page: Int?) = scope.launch {
+    fun photoWall(u: Uri, page: Int?, fail: () -> Unit) = scope.launch {
         val n = "Foto/wall_${System.currentTimeMillis()}.jpg"
-        if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, Walls.photoFile(ctx, n), true) }) changeWall(n, page)
+        if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, Walls.photoFile(ctx, n), true) }) changeWall(n, page) else fail()
     }
-    fun photoFor(id: Long, u: Uri) = scope.launch {
+    fun photoFor(id: Long, u: Uri, fail: () -> Unit) = scope.launch {
         val f = File(ctx.filesDir, "photo_${id}_${System.currentTimeMillis()}.jpg")
         if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, f, false) }) items.firstOrNull { it.id == id }?.let { o ->
             if (o.name.isNotEmpty()) File(ctx.filesDir, o.name).delete()
             replace(o.copy(name = f.name))
-        }
+        } else fail()
     }
 
     // ---------- Uhr, Akku, Wecker, Musik, Wetter

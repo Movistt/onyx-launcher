@@ -117,7 +117,12 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     val zoom get() = .92f + .08f * near
     private var coming: Job? = null
     /** Der Start ist verdeckt und wartet auf come(). */
-    fun hide() { coming?.cancel(); near = 0f; scope.launch(start = CoroutineStart.UNDISPATCHED) { fog.snapTo(0f) } }
+    fun hide() {
+        coming?.cancel(); near = 0f
+        // Glitt das App-Menü gerade noch, liefe es sonst erst beim Zurückkommen zu Ende
+        settling?.cancel(); target = over == Over.Search; rise = if (target) 1f else 0f
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { fog.snapTo(0f) }
+    }
     fun come() { if (near < 1f && coming?.isActive != true && store.wall != null) coming = scope.launch { animate(near, 1f, 0f, tween(340, easing = CubicBezierEasing(.2f, 0f, 0f, 1f))) { v, _ -> near = v } } }
     val page get() = pager.currentPage.coerceIn(0, store.pages - 1)
 
@@ -310,7 +315,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)?
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }
         Box(modifier.semantics(mergeDescendants = true) { role = Role.Button; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }.size(w, h), Alignment.CenterStart) { Loose(img, i.name, from, h) }
     } else {
-        val info = remember(i.wid) { store.widgets.getAppWidgetInfo(i.wid) }
+        val info = remember(i.wid, store.apps) { store.widgets.getAppWidgetInfo(i.wid) }
         Box(modifier.size(w, h).clip(RoundedCornerShape(radius)).semantics { onLongClick { ui.over = Over.Menu(i, null, r); true } }) {
             if (info == null) Box(Modifier.fillMaxSize().background(Panel), Alignment.Center) { T("Widget nicht verfügbar", 13.dp, color = Soft, lines = 2, align = TextAlign.Center) }
             else AndroidView({ c -> store.host.createView(c, i.wid, info).apply { setPadding(0, 0, 0, 0) } }, Modifier.fillMaxSize(), update = { it.updateAppWidgetSize(Bundle(), listOf(SizeF(w.value, h.value))) })
@@ -448,7 +453,8 @@ private fun Ui.drop(g: Geo) {
     drag = null
     if (i.w * i.h == 1 && target != null) {
         when {
-            (target.kind == Kind.APP || target.kind == Kind.FOLDER) && !(i.kind == Kind.FOLDER && target.kind == Kind.APP) -> { store.merge(listOf(target.id, i.id), target); toast = if (target.kind == Kind.FOLDER) "In „${target.name}“ gelegt" else "Ordner erstellt" }
+            // Nur Apps und Ordner lassen sich zusammenlegen. Ein kleines Widget tauscht den Platz
+            (i.kind == Kind.APP || i.kind == Kind.FOLDER) && (target.kind == Kind.APP || target.kind == Kind.FOLDER) && !(i.kind == Kind.FOLDER && target.kind == Kind.APP) -> { store.merge(listOf(target.id, i.id), target); toast = if (target.kind == Kind.FOLDER) "In „${target.name}“ gelegt" else "Ordner erstellt" }
             target.w * target.h == 1 -> store.update(l.map { if (it.id == i.id) it.copy(page = target.page, r = target.r, c = target.c) else if (it.id == target.id) it.copy(page = i.page, r = i.r, c = i.c) else it })
         }
         return
@@ -468,6 +474,7 @@ private fun Modifier.afterHold(ui: Ui) = pointerInput(ui) { awaitPointerEventSco
 private enum class G { TAP, SWIPE, OTHER }
 
 private fun Modifier.homeGestures(ui: Ui, g: Geo) = pointerInput(g) {
+    ui.drag = null // Dreht sich der Bildschirm mitten im Ziehen, kommt das Loslassen nie an
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         ui.held = false

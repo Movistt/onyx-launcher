@@ -71,7 +71,8 @@ object Walls {
     fun photoFile(ctx: Context, name: String) = File(ctx.filesDir, if (name == "Foto") "wall_photo.jpg" else name.substringAfter('/'))
 
     private const val FW = 540
-    private fun save(b: Bitmap, f: File, type: Bitmap.CompressFormat) { f.outputStream().use { b.compress(type, 95, it) } }
+    /** Merkt sich ein fertiges Bild für den nächsten Start. Ist der Speicher voll, geht es auch ohne. */
+    private fun save(b: Bitmap, f: File, type: Bitmap.CompressFormat) { if (runCatching { f.outputStream().use { b.compress(type, 95, it) } }.getOrDefault(false) != true) f.delete() }
 
     private fun photo(ctx: Context, name: String) = if (name.startsWith("Foto")) photoFile(ctx, name) else null
     private fun maskFile(ctx: Context, key: String, w: Int, h: Int) = File(ctx.cacheDir, "front9_${key}_${w}x$h.png")
