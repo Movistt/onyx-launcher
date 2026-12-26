@@ -54,6 +54,10 @@ enum class Own(val label: String, val wide: Boolean = false, val h: Int = 2) {
     TALL("Uhr: Glas", true, 3), ROUND("Uhr: Rund", true), SKY("Wetter: Frei", h = 1), STRIP("Wochenleiste", true, 1), AGENDA("Termine", true, 1), DOTS("Jahr in Punkten"), CLOCK("Uhr: Ziffern"), WORDS("Uhr: In Worten"), CAL("Kalender"), BAT("Akku"), WEATHER("Wetter"), PHOTO("Foto"),
     DAY("Tag und Status", true), WEEK("Wochentag", true), MUSIC("Musik", true);
     val w get() = if (wide) 4 else 2
+    /** Mögliche Breiten und Höhen beim Ziehen am Rand. Was hier nicht steht, sieht nur in seiner einen Größe gut aus. */
+    val spanW get() = when (this) { TALL, ROUND, AGENDA, CLOCK, WORDS, CAL, BAT, WEATHER, PHOTO -> 2..COLS; WEEK, STRIP -> 3..COLS; else -> w..w }
+    val spanH get() = when (this) { TALL, ROUND, PHOTO -> 2..ROWS + 1; CLOCK, WORDS, CAL, BAT, WEATHER -> 2..4; else -> h..h }
+    val clock get() = this == TALL || this == ROUND || this == CLOCK || this == WORDS
     /** Schwebt frei auf dem Hintergrund, ohne Glasfläche. */
     val bare get() = this == TALL || this == ROUND || this == SKY || this == STRIP || this == AGENDA
 }
@@ -89,6 +93,20 @@ class Store(val ctx: Context) {
     /** Seiten, auf denen die Leiste unten ausgeblendet ist. */
     var bare by mutableStateOf(prefs.getStringSet("bare", emptySet())!!.mapNotNull { it.toIntOrNull() }.toSet()); private set
     fun dockOn(page: Int) = page !in bare
+    /** Leere Seiten, die absichtlich angelegt wurden. Sobald etwas darauf liegt, sind es gewöhnliche Seiten. */
+    var blank by mutableStateOf(prefs.getStringSet("blank", emptySet())!!.mapNotNull { it.toIntOrNull() }.toSet()); private set
+    private fun keepBlank(s: Set<Int>) { if (s != blank) { blank = s; prefs.edit().putStringSet("blank", s.map { it.toString() }.toSet()).apply() } }
+    /** Fügt an Stelle [at] eine leere Seite ein. Sie bekommt den Hintergrund der Seite [like], von der aus sie entsteht. */
+    fun addPage(at: Int, like: Int) {
+        val had = pageWalls[like]
+        val empty = if (items.none { it.page == like }) blank + like else blank
+        keepBare(bare.map { it.after(at) }.toSet())
+        keepPageWalls(pageWalls.mapKeys { it.key.after(at) } + if (had != null) mapOf(at to had) else emptyMap())
+        walls = walls?.let { WallSet(it.base, pageWalls, it.img) }
+        keepBlank(empty.map { it.after(at) }.toSet() + at)
+        update(items.map { if (it.page < 0) it else it.copy(page = it.page.after(at)) })
+    }
+    fun dropPage(page: Int) { keepBlank(blank - page); update(items) }
     /** Ohne Leiste hat die Seite unten eine Reihe mehr. Kommt die Leiste zurück, rückt auf, was dort lag. Gibt die Seite zurück, falls etwas auf eine andere musste. */
     fun showDock(page: Int, on: Boolean): Int? {
         keepBare(if (on) bare - page else bare + page)
@@ -97,6 +115,16 @@ class Store(val ctx: Context) {
         val away = l.filter { n -> n.page != page && items.any { it.id == n.id && it.page == page } }.maxOfOrNull { it.page }
         if (l != items) update(l)
         return away
+    }
+    private val makers = HashMap<Int, android.content.ComponentName>()
+    private fun maker(wid: Int): android.content.ComponentName? = makers.getOrPut(wid) { runCatching { widgets.getAppWidgetInfo(wid)?.provider }.getOrNull() ?: return null }
+    /** Zeigen beide dasselbe? Größe, Platz und Stil dürfen verschieden sein. */
+    fun same(a: Item, b: Item): Boolean = a.kind == b.kind && when (a.kind) {
+        Kind.APP -> a.key == b.key
+        Kind.SHORT -> a.key == b.key && a.glyph == b.glyph
+        Kind.FOLDER -> a.name == b.name && a.kids.toSet() == b.kids.toSet()
+        Kind.OWN -> a.key == b.key || Own.valueOf(a.key).clock && Own.valueOf(b.key).clock
+        Kind.EXT -> maker(a.wid).let { it != null && it == maker(b.wid) }
     }
     fun fits(page: Int, r: Int, c: Int, w: Int, h: Int, except: Long = -1) = items.fits(page, r, c, w, h, except, bare)
     private fun keepBare(s: Set<Int>) { if (s != bare) { bare = s; prefs.edit().putStringSet("bare", s.map { it.toString() }.toSet()).apply() } }
@@ -266,19 +294,21 @@ class Store(val ctx: Context) {
 
     // ---------- Start
 
-    val pages: Int get() = maxOf(1, (items.maxOfOrNull { it.page } ?: 0) + 1)
+    val pages: Int get() = maxOf(1, maxOf(items.maxOfOrNull { it.page } ?: 0, blank.maxOrNull() ?: 0) + 1)
 
     fun update(l: List<Item>) {
         // Ordner mit nur einer App lösen sich auf, leere verschwinden
         val clean = l.mapNotNull { if (it.kind != Kind.FOLDER) it else when (it.kids.size) { 0 -> null; 1 -> it.copy(kind = Kind.APP, key = it.kids[0], kids = emptyList(), name = "", glyph = ""); else -> it } }.let { kept ->
             // Fällt eine leere Seite weg, wandern Hintergründe und ausgeblendete Leisten der folgenden Seiten mit
-            val used = kept.filter { it.page >= 0 }.map { it.page }.distinct().sorted()
+            val free = blank.filter { p -> kept.none { it.page == p } }.toSet()
+            val used = kept.used(free)
             if (used.isNotEmpty() && (used != used.indices.toList() || pageWalls.keys.any { it !in used })) {
                 keepPageWalls(pageWalls.filterKeys { it in used }.mapKeys { used.indexOf(it.key) })
                 walls = walls?.let { WallSet(it.base, pageWalls, it.img) }
             }
             keepBare(bare.compact(used))
-            kept.compact()
+            keepBlank(free.compact(used))
+            kept.compact(used)
         }
         val lost = items.filter { o -> o.kind == Kind.EXT && clean.none { it.wid == o.wid } }
         val gone = items.filter { o -> o.kind == Kind.SHORT && clean.none { it.id == o.id } }

@@ -118,11 +118,17 @@ class Lens(wall: Wall, private val w: Float, private val h: Float, radius: Float
     private val behind = Behind(shader, wall, .88f)
     private val paint = Paint()
 
-    fun draw(c: Canvas, at: Offset, next: Next?) {
+    fun draw(c: Canvas, at: Offset, next: Next?, grow: Offset = ONE) {
         behind.set(next)
         shader.setFloatUniform("at", at.x, at.y)
+        val x = w * grow.x
+        val y = h * grow.y
+        shader.setFloatUniform("size", x, y)
         paint.shader = shader
-        c.drawRect(-out, -out, w + out, h + out, paint)
+        c.save()
+        c.scale(1 / grow.x, 1 / grow.y)
+        c.drawRect(-out, -out, x + out, y + out, paint)
+        c.restore()
     }
     private fun rgba(c: Int) = floatArrayOf(Color.red(c) / 255f, Color.green(c) / 255f, Color.blue(c) / 255f, Color.alpha(c) / 255f)
 }
@@ -135,6 +141,7 @@ uniform shader edge;
 uniform float2 at;
 uniform float2 off;
 uniform float reach;
+uniform float2 grow;
 uniform float glass;
 uniform float2 span;
 
@@ -146,7 +153,7 @@ half4 main(float2 p) {
     float3 b = float3(bend.eval(q / 3.0).rgb);
     float2 n = b.xy * 2.0 - 1.0;
     float2 s = n * -reach * b.z;
-    float2 o = p + at;
+    float2 o = p * grow + at;
     float3 c = float3(look(o + s * 0.94).r, look(o + s).g, look(o + s * 1.06).b);
     float veil = 0.10 + 0.48 * glass - min(0.10, 0.20 * glass) * clamp((p.y - span.x) / (span.y - span.x), 0.0, 1.0);
     float add = e.r + b.z * b.z * 0.13 + dot(n, float2(-0.5, -0.866)) * 0.09;
@@ -163,6 +170,7 @@ class ClockLens(wall: Wall, bend: Bitmap, private val edge: Bitmap, private val 
         setInputBuffer("bend", BitmapShader(bend, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
         setInputBuffer("edge", BitmapShader(edge, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
         setFloatUniform("at", 0f, 0f)
+        setFloatUniform("grow", 1f, 1f)
         setFloatUniform("off", off.x, off.y)
         setFloatUniform("reach", reach)
         setFloatUniform("glass", glass)
@@ -171,9 +179,10 @@ class ClockLens(wall: Wall, bend: Bitmap, private val edge: Bitmap, private val 
     private val behind = Behind(shader, wall, (115 + 140 * glass) / 255)
     private val paint = Paint()
 
-    fun draw(c: Canvas, at: Offset, next: Next?) {
+    fun draw(c: Canvas, at: Offset, next: Next?, grow: Offset = ONE) {
         behind.set(next)
         shader.setFloatUniform("at", at.x, at.y)
+        shader.setFloatUniform("grow", grow.x, grow.y)
         paint.shader = shader
         c.drawRect(off.x, off.y, off.x + edge.width, off.y + edge.height, paint)
     }

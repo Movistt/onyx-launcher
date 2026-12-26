@@ -58,6 +58,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import kotlin.math.roundToInt
 
 sealed interface Over {
@@ -130,6 +135,16 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     fun dock(p: Int, on: Boolean) {
         val away = store.showDock(p, on)
         if (!on) toast = "Unten ist jetzt Platz für eine Reihe mehr" else if (away != null) toast = "Was nicht passte, liegt auf Seite ${away + 1}"
+    }
+
+    /** Neue leere Seite neben der jetzigen, auf der man danach steht. */
+    fun addPage(left: Boolean) {
+        val p = page
+        store.addPage(if (left) p else p + 1, p)
+        // Links eingefügt rückt alles eins weiter. Erst unbemerkt mitrücken, dann hinüberwischen
+        if (left) pager.requestScrollToPage(p + 1)
+        go(if (left) p else p + 1)
+        toast = "Länger drücken fügt hier etwas hinzu"
     }
 
     fun buzz(kind: Int = HapticFeedbackConstants.LONG_PRESS) { view.performHapticFeedback(kind) }
@@ -222,21 +237,47 @@ fun HomeScreen(ui: Ui) {
             }
             // Erst geht der Start, dann kommt das Menü, damit nie beides übereinander steht
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = ui.near * (1 - ui.fog.value) * (1 - ui.rise / .4f).coerceAtLeast(0f); scaleX = ui.zoom; scaleY = ui.zoom; if (ui.rise > 0f || ui.near < 1f) compositingStrategy = CompositingStrategy.Offscreen }) {
+                val twins = remember(store.items, store.apps) { store.items.twins(store::same) }
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = !lock) { p ->
-                    Box(Modifier.fillMaxSize().afterHold(ui)) {
+                    // Wo die Seite wirklich liegt, in ganzen Bildpunkten. Nur so steht still, was beim Wischen stehen bleiben soll
+                    var pageX by remember { mutableFloatStateOf(0f) }
+                    Box(Modifier.fillMaxSize().onPlaced { pageX = it.positionInParent().x }.afterHold(ui)) {
                         store.items.filter { it.page == p }.forEach { i ->
                             key(i.id) {
                                 val r = geo.rect(i)
                                 // „Welle“: untere Reihen folgen beim Wischen später
                                 val wave = { (p - pos()).coerceIn(-1f, 1f) * (i.r + 1) * W * .12f }
+                                // Liegt nebenan dasselbe, wischt es nicht hinaus: Es bleibt stehen und nimmt unterwegs Platz und Größe des anderen an
+                                val left = twins[i.id to -1]
+                                val right = twins[i.id to 1]
+                                val twin = { val far = pos() - p; if (far > .001f) right else if (far < -.001f) left else null }
+                                val way = { abs(pos() - p).coerceAtMost(1f) }
+                                val spot = { j: Item -> meet(geo, i, j, way()) }
+                                val how = { j: Item -> store.morph(i, j) }
+                                val glass = { j: Item -> i.kind == Kind.OWN && j.kind == Kind.OWN && how(j) == Morph.THROUGH && !Own.valueOf(i.key).bare && !Own.valueOf(j.key).bare }
                                 ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
-                                    translationX = wave()
-                                    alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
-                                }, {
+                                    val j = twin()
+                                    val gone = ui.drag?.item?.id == i.id
+                                    if (j == null) { translationX = wave(); alpha = if (gone) 0f else 1f; return@graphicsLayer }
+                                    val to = spot(j)
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                    translationX = to.left - r.left - pageX
+                                    translationY = to.top - r.top
+                                    scaleX = to.width / r.width
+                                    scaleY = to.height / r.height
+                                    val first = j.page > i.page
+                                    val far = if (first) way() else 1 - way()
+                                    val kind = how(j)
+                                    // Haben beide eine Glasfläche, bleibt sie stehen und nur ihr Inhalt wechselt
+                                    val (a, b) = (if (glass(j)) Morph.SWAP else kind).at(far)
+                                    alpha = if (gone) 0f else if (first) a else b
+                                    // Sonst schnitte Android den Schatten am Rand ab
+                                    if (i.kind == Kind.OWN && i.key != Own.TALL.name) compositingStrategy = CompositingStrategy.ModulateAlpha
+                                }, ink = if (left == null && right == null) null else { { twin()?.takeIf { glass(it) }?.let { j -> if (j.page > i.page) how(j).at(way()).first else how(j).at(1 - way()).second } ?: 1f } }, grow = if (left == null && right == null) null else { { twin()?.let { val to = spot(it); Offset(to.width / r.width, to.height / r.height) } ?: ONE } }, next = {
                                     // Beim Wischen blendet der Hintergrund über, das Glas muss dasselbe zeigen
                                     val far = pos() - p
                                     store.wallAt(if (far < 0) p - 1 else p + 1)?.takeIf { abs(far) > .001f && it !== store.wallAt(p) }?.let { Next(it, abs(far).coerceAtMost(1f)) }
-                                }) { Offset(r.left + (p - pos()) * W + wave(), r.top) }
+                                }) { twin()?.let { spot(it).topLeft } ?: Offset(r.left + (p - pos()) * W + wave(), r.top) }
                             }
                         }
                     }
@@ -281,8 +322,38 @@ fun HomeScreen(ui: Ui) {
 @Composable
 private fun Above(ui: Ui, geo: Geo) { ui.over?.let { Overlay(ui, geo, it) } }
 
+/**
+ * Wo i gerade steht, wenn es zu t auf dem Weg zu seinem Gegenstück j ist. Bei zwei Glas-Uhren wandern die Ziffern aufeinander zu und
+ * nicht ihre Felder, denn deren Ränder sind je nach Größe verschieden breit.
+ */
+private fun meet(g: Geo, i: Item, j: Item, t: Float): Rect {
+    val a = g.rect(i)
+    val b = g.rect(j)
+    if (i.key != Own.TALL.name || j.key != i.key) return lerp(a, b, t)
+    fun face(x: Item, r: Rect): Rect { val l = ClockLook.of(x.glyph); val side = r.width * (1 - l.size) / 2; return Rect(r.left + side, r.top + l.top(r.width), r.right - side, r.top + l.low(r.width, r.height)) }
+    val from = face(i, a)
+    val to = lerp(from, face(j, b), t)
+    val x = to.width / from.width
+    val y = to.height / from.height
+    val left = to.left - (from.left - a.left) * x
+    val top = to.top - (from.top - a.top) * y
+    return Rect(left, top, left + a.width * x, top + a.height * y)
+}
+
+/** Welcher Übergang zu zwei Gegenstücken passt. */
+private fun Store.morph(a: Item, b: Item): Morph {
+    val tall = a.key == Own.TALL.name && b.key == a.key
+    fun bareCopy(i: Item) = i.copy(id = 0, page = 0, r = 0, c = 0)
+    return when {
+        a.kind == Kind.EXT -> Morph.COVER
+        bareCopy(a) == bareCopy(b) && !(tall && wallAt(a.page) !== wallAt(b.page)) -> Morph.SWAP
+        tall || a.kind == Kind.OWN && a.key == Own.PHOTO.name && b.key == a.key -> Morph.COVER
+        else -> Morph.THROUGH
+    }
+}
+
 @Composable
-fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)? = null, at: (() -> Offset)?) {
+fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)? = null, ink: (() -> Float)? = null, grow: (() -> Offset)? = null, at: (() -> Offset)?) {
     val store = ui.store
     val d = LocalDensity.current
     val r = geo.rect(i)
@@ -314,7 +385,10 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)?
         val look = remember(i.glyph) { ClockLook.of(i.glyph) }
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next) { ui.zoom } else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, at))) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next, grow) { ui.zoom } else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, grow, at))) {
+            // Wird das Feld gerade gestreckt, bleibt der Inhalt unverzerrt in der Mitte. Uhr und Foto füllen es dagegen ganz
+            Box(if (grow == null || type == Own.TALL || type == Own.PHOTO) Modifier else Modifier.graphicsLayer { val g = grow(); val u = min(g.x, g.y); scaleX = u / g.x; scaleY = u / g.y; alpha = ink?.invoke() ?: 1f }) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
+        }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }

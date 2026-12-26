@@ -64,6 +64,35 @@ class LogicTest {
         assertEquals(setOf(0), setOf(0, 1).compact(listOf(0)))
         assertEquals(setOf(0), setOf(0).compact(emptyList()))
     }
+    @Test fun leereSeiten() {
+        val a = Item(1, Kind.APP, 0, 0, 0); val b = Item(2, Kind.APP, 2, 0, 0)
+        assertEquals(listOf(0, 1, 2), listOf(a, b).used(setOf(1)))
+        assertEquals(listOf(a, b), listOf(a, b).compact(listOf(a, b).used(setOf(1))))
+        assertEquals(listOf(0, 1), listOf(a, b).compact().map { it.page })
+        assertEquals(listOf(0, 2, 3), listOf(0, 1, 2).map { it.after(1) })
+    }
+    @Test fun groesseZiehen() {
+        val w = Item(1, Kind.OWN, 0, 2, 1, 2, 2)
+        assertEquals(listOf(2, 3), w.sizes(Side.RIGHT, 2..4, 2..4, 6).map { it.w })
+        assertEquals(listOf(1 to 2, 0 to 3), w.sizes(Side.LEFT, 2..4, 2..4, 6).map { it.c to it.w })
+        assertEquals(listOf(2 to 2, 1 to 3, 0 to 4), w.sizes(Side.TOP, 2..4, 2..4, 6).map { it.r to it.h })
+        assertEquals(listOf(2, 3, 4), w.sizes(Side.BOTTOM, 2..4, 2..6, 6).map { it.h })
+        // Eine App im Weg weicht aus, ein Widget nicht, und auf einer vollen Seite geht nichts
+        val app = Item(2, Kind.APP, 0, 2, 3)
+        val l = listOf(w, app).settle(w.copy(w = 3), emptySet())!!
+        assertTrue(l.first { it.id == 2L }.let { it.page == 0 && it.copy(r = 2, c = 3) == app && l.fits(0, it.r, it.c, 1, 1, 2) })
+        assertNull(listOf(w, app.copy(h = 2)).settle(w.copy(w = 3), emptySet()))
+        val full = (0 until 24).map { Item(10L + it, Kind.APP, 0, it / 4, it % 4) }.filterNot { it.r in 2..3 && it.c in 1..2 }
+        assertNull((full + w).settle(w.copy(w = 3), emptySet()))
+        assertNull(listOf(w).settle(w.copy(h = 5), emptySet()))
+    }
+    @Test fun gegenstuecke() {
+        val same = { a: Item, b: Item -> a.key == b.key }
+        val a = Item(1, Kind.OWN, 0, 0, 0, 2, 2, "CAL"); val b = Item(2, Kind.OWN, 1, 4, 0, 2, 2, "CAL"); val c = Item(3, Kind.OWN, 1, 0, 2, 2, 2, "CAL"); val far = Item(4, Kind.OWN, 3, 0, 0, 2, 2, "CAL")
+        assertEquals(mapOf((1L to 1) to c, (3L to -1) to a), listOf(a, b, c, far).twins(same))
+        for (m in Morph.entries) { assertEquals(1f to 0f, m.at(0f)); assertEquals(0f to 1f, m.at(1f)) }
+        for (n in 0..20) { assertTrue(Morph.COVER.at(n / 20f).let { maxOf(it.first, it.second) } == 1f); assertTrue(Morph.THROUGH.at(n / 20f).let { minOf(it.first, it.second) } == 0f) }
+    }
     @Test fun reiheOhneLeiste() {
         val full = (0 until 24).map { Item(it.toLong(), Kind.APP, 0, it / 4, it % 4) }
         assertFalse(emptyList<Item>().fits(0, 6, 0, 1, 1))

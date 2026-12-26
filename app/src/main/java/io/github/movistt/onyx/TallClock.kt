@@ -296,7 +296,7 @@ private object Baked {
  * mit dem Hintergrund und nicht mit der Uhr, und next liefert den Hintergrund der Nachbarseite. Ohne at gibt es kein Motiv davor.
  */
 @Composable
-fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook(), next: (() -> Next?)? = null, zoom: () -> Float = { 1f }): Modifier {
+fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook(), next: (() -> Next?)? = null, grow: (() -> Offset)? = null, zoom: () -> Float = { 1f }): Modifier {
     val dp = LocalDensity.current.density
     var size by remember { mutableStateOf(IntSize.Zero) }
     val order = Order(time, wall, spot, depth, size, look)
@@ -319,18 +319,20 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
             val o = at?.invoke()
             val front = wall?.front
             val z = zoom()
-            val still = o == null || abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f && z >= 1f
-            fun glass(n: Next?) { if (p.glass != null && (still || p.lens == null)) c.drawBitmap(p.glass, p.x, p.y, null) else if (android.os.Build.VERSION.SDK_INT >= 33) p.lens?.draw(c, o ?: spot, n) }
-            if (p.cut == null || o == null || front == null) glass(if (still) null else next?.invoke())
+            val g = grow?.invoke() ?: ONE
+            val n = next?.invoke()
+            val still = o == null || abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f && z >= 1f && n == null && g == ONE
+            fun glass() { if (p.glass != null && (still || p.lens == null)) c.drawBitmap(p.glass, p.x, p.y, null) else if (android.os.Build.VERSION.SDK_INT >= 33) p.lens?.draw(c, o ?: spot, n, g) }
+            if (p.cut == null || o == null || front == null) glass()
             else if (still) c.drawBitmap(p.cut, p.x, p.y, null)
             else {
-                val n = next?.invoke()
                 c.saveLayer(p.x, p.y, p.x + p.cut.width, p.y + p.cut.height, null)
-                glass(n)
+                glass()
                 m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())
                 // Kommt der Start heran, wächst die Uhr um die Bildschirmmitte. Das Motiv steht still, also hier umgekehrt gerechnet
                 if (z < 1f) m.postScale(1 / z, 1 / z, wall.w / 2f, wall.h / 2f)
                 m.postTranslate(-o.x, -o.y)
+                m.postScale(1 / g.x, 1 / g.y)
                 // Das Motiv bleibt länger stehen als sein Hintergrund, genauso wie Fronts es zeichnet
                 cut.alpha = (hold(n?.part ?: 0f) * 255).roundToInt()
                 c.drawBitmap(front, m, cut)

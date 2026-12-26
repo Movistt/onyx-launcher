@@ -86,7 +86,13 @@ import androidx.compose.ui.unit.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 
 @Composable
 fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
@@ -99,7 +105,7 @@ fun Overlay(ui: Ui, geo: Geo, o: Over) = key(o) {
         is Over.Rename -> RenameSheet(ui, o)
         is Over.Move -> MoveSheet(ui, o)
         is Over.Fill -> FillSheet(ui, o)
-        is Over.Resize -> ResizeBar(ui, geo, o)
+        is Over.Resize -> ResizeFrame(ui, geo, o)
         is Over.Tune -> TunePanel(ui, geo, o)
         is Over.Cube -> CubeSheet(ui, o)
         Over.Arrange -> ArrangeSheet(ui)
@@ -250,7 +256,7 @@ private val Faint = Color(0xFF6F737A)
 private class Act(val glyph: String, val text: String, val icon: ImageBitmap? = null, val pin: (() -> Unit)? = null, val run: () -> Unit)
 
 @Composable
-private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>) {
+private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>, pages: Boolean = false) {
     val d = LocalDensity.current
     var size by remember { mutableStateOf(IntSize.Zero) }
     val a by appear(200)
@@ -270,6 +276,11 @@ private fun Popup(ui: Ui, geo: Geo, at: Rect, title: String?, acts: List<Act>) {
             T(i.text, 15.dp, Modifier.weight(1f), lines = 2, system = true)
             if (i.pin != null) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = i.pin).semantics { contentDescription = "${i.text} als Widget hinzufügen" }, Alignment.Center) { Glyph("plus-circle", 16.dp, color = Faint) }
             else { Spacer(Modifier.width(12.dp)); val plus = i.glyph == "plus-circle"; if (i.icon != null) Image(i.icon, null, Modifier.size(22.dp)) else Box(Modifier.size(22.dp), Alignment.Center) { Glyph(i.glyph, if (plus) 16.dp else 22.dp, color = if (plus) Faint else Color.White) } }
+        }
+        // Neue Seite links oder rechts von dieser
+        if (pages) Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            T("Neue Seite", 15.dp, Modifier.weight(1f), system = true)
+            for (left in listOf(true, false)) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { ui.over = null; ui.addPage(left) }.semantics { contentDescription = if (left) "Neue Seite links" else "Neue Seite rechts" }, Alignment.Center) { Glyph("arrow-right", 22.dp, if (left) Modifier.graphicsLayer { rotationZ = 180f } else Modifier) }
         }
     }
 }
@@ -322,6 +333,7 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
                     Own.WEATHER, Own.SKY -> add("map-trifold", "Stadt ändern", false) { ui.over = Over.CityPick }
                     else -> {}
                 }
+                if (i.canGrow) add("swap", "Größe ändern", false) { ui.over = Over.Resize(i.id) }
                 add("plus-circle", "Apps hinzufügen", false) { ui.over = Over.AddApps }
                 add("puzzle-piece", "Widget hinzufügen", false) { ui.over = Over.Widgets() }
                 add("image", "Hintergrund und Einstellungen", false) { ui.over = Over.Options }
@@ -339,14 +351,14 @@ private fun Menu(ui: Ui, geo: Geo, o: Over.Menu) {
             Kind.APP -> add("minus-circle", "Vom Start entfernen") { store.remove(setOf(i.id)) }
         }
     }
-    Popup(ui, geo, o.at, app?.let { store.nameOf(it) } ?: i?.takeIf { it.kind == Kind.FOLDER }?.name, acts)
+    Popup(ui, geo, o.at, app?.let { store.nameOf(it) } ?: i?.takeIf { it.kind == Kind.FOLDER }?.name, acts, pages = i?.kind == Kind.OWN || i?.kind == Kind.EXT)
 }
 
 @Composable
 private fun FreeMenu(ui: Ui, geo: Geo, o: Over.Free) {
     val dock = ui.store.dockOn(ui.page)
     Scrim(ui)
-    Popup(ui, geo, Rect(o.at, 1f), null, listOf(
+    Popup(ui, geo, Rect(o.at, 1f), null, pages = true, acts = listOfNotNull(
         Act("plus-circle", "Apps hinzufügen") { ui.over = Over.AddApps },
         Act("puzzle-piece", "Widget hinzufügen") { ui.over = Over.Widgets() },
         Act("check-circle", "Mehrere auswählen") { ui.over = null; ui.sel = emptySet() },
@@ -355,6 +367,7 @@ private fun FreeMenu(ui: Ui, geo: Geo, o: Over.Free) {
             ui.dock(ui.page, !dock)
         },
         Act("image", "Hintergrund und Einstellungen") { ui.over = Over.Options },
+        if (ui.page in ui.store.blank && ui.store.pages > 1) Act("trash", "Leere Seite entfernen") { ui.over = null; ui.store.dropPage(ui.page) } else null,
     ))
 }
 
@@ -793,29 +806,88 @@ private fun RenameSheet(ui: Ui, o: Over.Rename) = Sheet(ui, "Umbenennen") {
     Button("Speichern", true, Modifier.fillMaxWidth().padding(16.dp)) { save() }
 }
 
+/** Größe ändern: An jedem Rand sitzt ein Griff. Das Widget rastet beim Ziehen gleich ein, ein Tipp daneben beendet es. */
 @Composable
-private fun ResizeBar(ui: Ui, geo: Geo, o: Over.Resize) {
+private fun ResizeFrame(ui: Ui, geo: Geo, o: Over.Resize) {
     val store = ui.store
-    val i = store.items.firstOrNull { it.id == o.id } ?: return
-    val r = geo.rect(i)
+    val i = store.items.firstOrNull { it.id == o.id }
+    if (i == null || !i.canGrow) { LaunchedEffect(Unit) { ui.over = null }; return }
     val d = LocalDensity.current
-    Scrim(ui)
-    Box(Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.size(with(d) { r.width.toDp() }, with(d) { r.height.toDp() }).border(2.dp, Color.White, RoundedCornerShape(with(d) { (geo.s * .36f).toDp() })))
-    fun set(w: Int, h: Int) { if (i.kind == Kind.OWN && (w < 2 || h < 2)) ui.toast = "Kleiner geht die Uhr nicht" else if (w > 0 && h > 0 && store.fits(i.page, i.r, i.c, w, h, i.id)) store.replace(i.copy(w = w, h = h)) else ui.toast = "Dafür ist hier kein Platz" }
-    // Liegt das Widget ganz unten, steht das Feld oben und verdeckt es nicht
-    val low = remember { i.r + i.h > ROWS }
-    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp), if (low) Alignment.TopCenter else Alignment.BottomCenter) {
-        Row(Modifier.background(Color(0xFA131316), CircleShape).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            @Composable fun step(name: String, n: Int, f: (Int) -> Unit) {
-                Box(Modifier.size(44.dp).clip(CircleShape).clickable { f(n - 1) }.semantics { contentDescription = "$name kleiner" }, Alignment.Center) { Glyph("minus-circle", 24.dp) }
-                T("$name $n", 13.dp, w = 500)
-                Box(Modifier.size(44.dp).clip(CircleShape).clickable { f(n + 1) }.semantics { contentDescription = "$name größer" }, Alignment.Center) { Glyph("plus-circle", 24.dp) }
+    val now by rememberUpdatedState(i)
+    val dp = geo.dp
+    /** Der Stand beim Öffnen. Von ihm aus wird jede Größe gerechnet, so kehren verdrängte Apps an ihren Platz zurück. */
+    var first by remember { mutableStateOf(store.items) }
+    fun base(): List<Item> { if (first.map { it.id }.toSet() != store.items.map { it.id }.toSet()) first = store.items; return first }
+    /** Der gezogene Rand hängt am Finger, bis man loslässt. */
+    var pull by remember { mutableStateOf<Pair<Side, Float>?>(null) }
+    val r = geo.rect(i)
+    @Composable fun edge(v: Float, s: Side): Float {
+        val held = pull?.takeIf { it.first == s }?.second
+        val a by animateFloatAsState(held ?: v, if (held != null) snap() else spring(.8f, 700f), label = "rand")
+        return held ?: a
+    }
+    val box = Rect(edge(r.left, Side.LEFT), edge(r.top, Side.TOP), edge(r.right, Side.RIGHT), edge(r.bottom, Side.BOTTOM))
+    fun sides(x: Item) = Side.entries.filter { (if (it == Side.LEFT || it == Side.RIGHT) x.spanW else x.spanH).let { l -> l.first < l.last } }
+    fun Rect.at(s: Side) = when (s) { Side.LEFT -> centerLeft; Side.TOP -> topCenter; Side.RIGHT -> centerRight; Side.BOTTOM -> bottomCenter }
+    fun Rect.edge(s: Side) = when (s) { Side.LEFT -> left; Side.TOP -> top; Side.RIGHT -> right; Side.BOTTOM -> bottom }
+    /** Nimmt die Größe, deren Rand v am nächsten liegt und die hineinpasst. */
+    fun snapTo(from: Item, s: Side, v: Float): Boolean {
+        val all = from.sizes(s, from.spanW, from.spanH, store.bare.rows(from.page)).sortedBy { abs(geo.rect(it).edge(s) - v) }
+        val (n, l) = all.firstNotNullOfOrNull { n -> base().settle(n, store.bare)?.let { n to it } } ?: return false
+        if (n.w != now.w || n.h != now.h || n.r != now.r || n.c != now.c) { ui.buzz(HapticFeedbackConstants.CLOCK_TICK); store.update(l.map { if (it.id == n.id) geo.fill(it) else it }) }
+        return n == all.first()
+    }
+    Box(Modifier.fillMaxSize().pointerInput(geo) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            down.consume()
+            val from = now
+            val rect = geo.rect(from)
+            val s = sides(from).minByOrNull { (rect.at(it) - down.position).getDistance() }?.takeIf { (rect.at(it) - down.position).getDistance() < 40 * dp }
+            if (s == null) {
+                if (waitForUpOrCancellation() != null && !rect.contains(down.position)) ui.over = null
+                return@awaitEachGesture
             }
-            step("Breite", i.w) { set(it, i.h) }
-            step("Höhe", i.h) { set(i.w, it) }
-            Button("Fertig", true) { ui.over = null }
+            val flat = s == Side.LEFT || s == Side.RIGHT
+            val start = rect.edge(s)
+            val ends = from.sizes(s, from.spanW, from.spanH, store.bare.rows(from.page)).map { geo.rect(it).edge(s) }
+            var fits = true
+            try {
+                drag(down.id) { c ->
+                    c.consume()
+                    val m = c.position - down.position
+                    val v = (start + if (flat) m.x else m.y).coerceIn(ends.min() - 10 * dp, ends.max() + 10 * dp)
+                    pull = s to v
+                    fits = snapTo(from, s, v)
+                }
+            } finally { pull = null }
+            if (!fits) ui.toast = "Hier ist kein Platz mehr"
+        }
+    }) {
+        Box(Modifier.offset { IntOffset(box.left.roundToInt(), box.top.roundToInt()) }.size(with(d) { box.width.coerceAtLeast(1f).toDp() }, with(d) { box.height.coerceAtLeast(1f).toDp() }).border(1.5.dp, Color(0xCCFFFFFF), RoundedCornerShape(with(d) { (geo.s * .36f).toDp() })))
+        for (s in sides(i)) {
+            val flat = s == Side.LEFT || s == Side.RIGHT
+            val at = box.at(s)
+            fun step(n: Int): Boolean { val v = if (flat) i.w + n else i.h + n; val x = i.sizes(s, i.spanW, i.spanH, store.bare.rows(i.page)).firstOrNull { (if (flat) it.w else it.h) == v } ?: return false; return snapTo(i, s, geo.rect(x).edge(s)) }
+            Box(Modifier.offset { IntOffset((at.x - 24 * dp).roundToInt(), (at.y - 24 * dp).roundToInt()) }.size(48.dp).semantics {
+                contentDescription = when (s) { Side.LEFT -> "Linker Rand"; Side.TOP -> "Oberer Rand"; Side.RIGHT -> "Rechter Rand"; Side.BOTTOM -> "Unterer Rand" }
+                customActions = listOf(CustomAccessibilityAction("Größer") { step(1) }, CustomAccessibilityAction("Kleiner") { step(-1) })
+            }, Alignment.Center) { Box(Modifier.size(if (flat) 7.dp else 34.dp, if (flat) 34.dp else 7.dp).background(Color.White, CircleShape)) }
         }
     }
+}
+
+/** Welche Breiten und Höhen erlaubt sind. */
+private val Item.spanW get() = if (kind == Kind.EXT) 1..COLS else if (kind == Kind.OWN) Own.valueOf(key).spanW else w..w
+private val Item.spanH get() = if (kind == Kind.EXT) 1..ROWS + 1 else if (kind == Kind.OWN) Own.valueOf(key).spanH else h..h
+private val Item.canGrow get() = spanW.let { it.first < it.last } || spanH.let { it.first < it.last }
+
+/** Die Ziffern der Glas-Uhr füllen ihr Feld, wenn man es größer oder kleiner zieht. */
+private fun Geo.fill(i: Item): Item {
+    if (i.key != Own.TALL.name) return i
+    val r = rect(i)
+    val look = ClockLook.of(i.glyph)
+    return i.copy(glyph = look.copy(high = ((r.height - look.top(r.width)) / look.digit(r.width)).coerceIn(CLOCK_LOW, CLOCK_HIGH)).toString())
 }
 
 /** Regler von 0 bis 1 mit Namen und Wert darüber. */

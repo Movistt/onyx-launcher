@@ -207,10 +207,76 @@ fun List<Item>.lift(page: Int, bare: Set<Int>): List<Item> {
     return l
 }
 
+/** Die belegten Seiten der Reihe nach, dazu die leeren aus [blank], die absichtlich angelegt wurden. */
+fun List<Item>.used(blank: Set<Int> = emptySet()) = (filter { it.page >= 0 }.map { it.page } + blank).distinct().sorted()
+
 /** Entfernt leere Seiten und rückt die übrigen auf. */
-fun List<Item>.compact(): List<Item> {
-    val used = filter { it.page >= 0 }.map { it.page }.distinct().sorted()
-    return map { if (it.page < 0) it else it.copy(page = used.indexOf(it.page)) }
+fun List<Item>.compact(used: List<Int> = used()): List<Item> = map { if (it.page < 0) it else it.copy(page = used.indexOf(it.page)) }
+
+/** Eine neue Seite an Stelle [at]: Alles ab dort rückt eins weiter. */
+fun Int.after(at: Int) = if (this >= at) this + 1 else this
+
+/**
+ * Setzt [i] an seinen neuen Platz oder auf seine neue Größe. Einzelne Apps, die dort liegen, weichen auf das nächste freie Feld
+ * derselben Seite aus. null heißt: Es passt nicht.
+ */
+fun List<Item>.settle(i: Item, bare: Set<Int>): List<Item>? {
+    val others = filter { it.id != i.id }
+    if (!emptyList<Item>().fits(i.page, i.r, i.c, i.w, i.h, bare = bare)) return null
+    val hits = others.filterNot { o -> listOf(o).fits(i.page, i.r, i.c, i.w, i.h, bare = bare) }
+    if (hits.any { it.w * it.h > 1 }) return null
+    var l = others - hits.toSet() + i
+    for (o in hits) {
+        val (r, c) = (0 until bare.rows(i.page)).flatMap { r -> (0 until COLS).map { r to it } }.filter { (r, c) -> l.fits(i.page, r, c, 1, 1, bare = bare) }
+            .minByOrNull { (r, c) -> (r - o.r) * (r - o.r) + (c - o.c) * (c - o.c) } ?: return null
+        l = l + o.copy(r = r, c = c)
+    }
+    return l
+}
+
+/** Ein Rand eines Feldes, an dem man zieht. */
+enum class Side { LEFT, TOP, RIGHT, BOTTOM }
+
+/** Alle Größen, die [i] annimmt, wenn nur dieser Rand wandert. Der Rand gegenüber bleibt stehen. */
+fun Item.sizes(s: Side, wide: IntRange, high: IntRange, rows: Int): List<Item> = when (s) {
+    Side.RIGHT -> wide.map { copy(w = it) }
+    Side.LEFT -> wide.map { copy(c = c + w - it, w = it) }
+    Side.BOTTOM -> high.map { copy(h = it) }
+    Side.TOP -> high.map { copy(r = r + h - it, h = it) }
+}.filter { it.r >= 0 && it.c >= 0 && it.c + it.w <= COLS && it.r + it.h <= rows }
+
+/**
+ * Findet zu jedem Feld sein Gegenstück auf der Seite links (-1) und rechts (1) davon. Beim Wischen geht das eine ins andere über,
+ * statt hinaus- und hereinzuwischen. Gibt es mehrere, gehören die zusammen, die sich am nächsten liegen.
+ */
+fun List<Item>.twins(same: (Item, Item) -> Boolean): Map<Pair<Long, Int>, Item> = buildMap {
+    val pages = this@twins.filter { it.page >= 0 }.groupBy { it.page }
+    for ((p, here) in pages) {
+        val there = pages[p + 1] ?: continue
+        val pairs = here.flatMap { a -> there.filter { same(a, it) }.map { a to it } }
+        for ((a, b) in pairs.sortedBy { (a, b) -> val x = a.c * 2 + a.w - b.c * 2 - b.w; val y = a.r * 2 + a.h - b.r * 2 - b.h; x * x + y * y })
+            if (a.id to 1 !in this && b.id to -1 !in this) { put(a.id to 1, b); put(b.id to -1, a) }
+    }
+}
+
+/** Wie ein Gegenstück ins andere übergeht. */
+enum class Morph {
+    /** Beide sehen gleich aus, also genügt immer eins davon. */
+    SWAP,
+    /** Erst legt sich das rechte ganz darüber, dann geht das linke. So scheint durch Glas nie eine Lücke. */
+    COVER,
+    /** Erst geht das eine, dann kommt das andere. So steht nie doppelter Text da. */
+    THROUGH;
+
+    /** Wie deckend das linke und das rechte sind, wenn far = 0 die linke und 1 die rechte Seite ist. */
+    fun at(far: Float): Pair<Float, Float> {
+        fun ease(a: Float, b: Float): Float { val t = ((far - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
+        return when (this) {
+            SWAP -> if (far < .5f) 1f to 0f else 0f to 1f
+            COVER -> 1 - ease(.5f, .8f) to ease(.2f, .5f)
+            THROUGH -> 1 - ease(.34f, .5f) to ease(.5f, .66f)
+        }
+    }
 }
 
 /** Nimmt Angaben zu Seiten mit, wenn leere Seiten wegfallen. [used] sind die belegten Seiten davor, der Reihe nach. */
