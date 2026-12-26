@@ -9,6 +9,7 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 
 // Glasflächen für Dock, Würfel, Listen und Widgets. Der Hintergrund liegt weich dahinter und wird nur am Rand gebrochen.
@@ -37,15 +38,15 @@ uniform shader plateB;
 uniform float2 maskSize;
 uniform float2 screen;
 uniform float mode;
-float3 first(float2 p) { return mix(float3(sharp.eval(p).rgb), float3(soft.eval(p * softScale).rgb), haze); }
-float3 second(float2 p) { return mix(float3(sharp2.eval(p).rgb), float3(soft2.eval(p * softScale2).rgb), haze); }
+float3 first(float2 p) { if (haze <= 0.0) return float3(sharp.eval(p).rgb); return mix(float3(sharp.eval(p).rgb), float3(soft.eval(p * softScale).rgb), haze); }
+float3 second(float2 p) { if (haze <= 0.0) return float3(sharp2.eval(p).rgb); return mix(float3(sharp2.eval(p).rgb), float3(soft2.eval(p * softScale2).rgb), haze); }
 float inside(float2 p) { float2 e = min(p, screen - p) / (0.02 * screen.x) + 1.0; return clamp(min(e.x, e.y), 0.0, 1.0); }
 float3 look(float2 p) {
     if (part <= 0.0) return first(p);
     if (mode < 0.5) return mix(first(p), second(p), part);
     float2 g = p / screen * float2(${Flow.COLS}.0, ${Flow.ROWS}.0) + 0.5;
-    float2 a = p + (float2(mapA.eval(g).rg) - 0.5) * 4.0 * screen;
-    float2 b = p + (float2(mapB.eval(g).rg) - 0.5) * 4.0 * screen;
+    float2 a = p + float2(mapA.eval(g).rg) * screen;
+    float2 b = p + float2(mapB.eval(g).rg) * screen;
     if (mode < 1.5) {
         // Was vom Rand her neu ins Bild kommt, gibt es nur in einem der beiden Bilder
         float wa = inside(a) * (1.0 - part) + 0.001 * (1.0 - part);
@@ -53,8 +54,8 @@ float3 look(float2 p) {
         return (first(a) * wa + second(b) * wb) / (wa + wb);
     }
     float2 k = maskSize / screen;
-    float3 a0 = first(p);
-    float3 b0 = second(p);
+    float3 a0 = float3(sharp.eval(p).rgb);
+    float3 b0 = float3(sharp2.eval(p).rgb);
     float3 ma = float3(maskA.eval(p * k).rgb);
     float hb = float(maskB.eval(p * k).g);
     // Dahinter zwei Schichten. Der weiche Schein wandert mit, wo er zum Objekt gehört
@@ -66,19 +67,23 @@ float3 look(float2 p) {
     float wa = (1.0 - ma.g) * (1.0 - part);
     float wb = (1.0 - hb) * part;
     // Hinter Glas ist davon kaum etwas zu sehen. Das weiche Bild darf hier nicht dienen, in ihm hängt noch der Schein des Objekts
-    float3 fine = ((float3(sharp.eval(p).rgb) - la) * wa + (float3(sharp2.eval(p).rgb) - lb) * wb) * (1.0 - haze);
+    float3 fine = ((a0 - la) * wa + (b0 - lb) * wb) * (1.0 - haze);
     if (mode < 2.5) fine *= clamp(2.0 - ma.g - hb, 0.0, 1.0) / max(wa + wb, 0.02);
     back = clamp(back + fine, 0.0, 1.0);
     float fa = float(maskA.eval(a * k).r) * (1.0 - part);
     float fb = float(maskB.eval(b * k).r) * part;
     float f = fa + fb;
-    // Am Bildrand kommt das Objekt aus dem Bild, das dort noch etwas zeigt
-    float ga = fa * (inside(a) + 0.001);
-    float gb = fb * (inside(b) + 0.001);
-    float3 c = f > 0.001 ? mix(back, (first(a) * ga + second(b) * gb) / (ga + gb), f) : back;
+    float3 c = back;
+    // Nur wo das Objekt ist, wird es auch geholt. Am Bildrand kommt es aus dem Bild, das dort noch etwas zeigt
+    if (f > 0.001) {
+        float ga = fa * (inside(a) + 0.001);
+        float gb = fb * (inside(b) + 0.001);
+        c = mix(back, (first(a) * ga + second(b) * gb) / (ga + gb), f);
+    }
     // Ganz am Anfang und am Ende steht genau das jeweilige Bild da
     float e = smoothstep(0.0, 0.05, part) * smoothstep(0.0, 0.05, 1.0 - part);
-    return mix(part < 0.5 ? a0 : b0, c, e);
+    if (e >= 1.0) return c;
+    return mix(part < 0.5 ? first(p) : second(p), c, e);
 }
 """
 
@@ -103,8 +108,8 @@ half4 main(float2 p) {
     float2 b = p;
     if (moving > 0.0) {
         float2 g = p / screen * float2(${Flow.COLS}.0, ${Flow.ROWS}.0) + 0.5;
-        a += (float2(mapA.eval(g).rg) - 0.5) * 4.0 * screen;
-        b += (float2(mapB.eval(g).rg) - 0.5) * 4.0 * screen;
+        a += float2(mapA.eval(g).rg) * screen;
+        b += float2(mapB.eval(g).rg) * screen;
     }
     float f = mix(float(frontA.eval(a / screen * sizeA).a), float(frontB.eval(b / screen * sizeB).a), part);
     return half4(0.0, 0.0, 0.0, half(clamp((f - 0.5) * 1.6 + 0.5, 0.0, 1.0)));
@@ -239,6 +244,8 @@ class Lens(wall: Wall, private val w: Float, private val h: Float, radius: Float
 
 // Die Glas-Uhr in Bewegung. Form, Wölbung und Lichtkante sind schon gerechnet (siehe bakeClock), nur der Blick auf den
 // Hintergrund entsteht in jedem Bild neu. Die Formeln für Brechung, Schleier und Licht sind dieselben wie dort.
+/** So weit um den Rand der Ziffern ist der Abstand zu ihm bekannt, in Bildpunkten. */
+const val SPAN = 24f
 private const val CLOCK = BEHIND + """
 uniform shader bend;
 uniform shader edge;
@@ -248,8 +255,52 @@ uniform float reach;
 uniform float2 grow;
 uniform float glass;
 uniform float2 span;
+// Verwandelt sich die Uhr in eine andere, steht deren Wölbung hier. turn ist der Weg dorthin. Für die Form gibt es Zwischenstufen,
+// gemischt wird der Abstand zum Rand. Deshalb ist immer genau eine Uhr zu sehen, die ihre Form ändert
+uniform float turn;
+uniform float dp;
+uniform shader key1;
+uniform shader key2;
+uniform float2 size1;
+uniform float2 size2;
+uniform float step1;
+uniform float4 face;
+uniform shader bend2;
+uniform shader edge2;
+uniform float2 at2;
+uniform float2 off2;
+uniform float reach2;
+uniform float2 grow2;
+uniform float glass2;
+uniform float2 span2;
+
+float veiled(float g, float y, float2 s) { return 0.10 + 0.48 * g - min(0.10, 0.20 * g) * clamp((y - s.x) / (s.y - s.x), 0.0, 1.0); }
+
+half4 morph(float2 p) {
+    float2 o = p * grow + at;
+    float2 p2 = (o - at2) / grow2;
+    float2 q = p - off;
+    float2 q2 = p2 - off2;
+    float2 u = (p - face.xy) / face.zw;
+    float d = mix(float(key1.eval((u * size1 + ${SPAN}) / 3.0).r), float(key2.eval((u * size2 + ${SPAN}) / 3.0).r), step1);
+    float cover = clamp(d + 0.5, 0.0, 1.0);
+    float shade = mix(float(edge.eval(q).g), float(edge2.eval(q2).g), turn);
+    if (cover <= 0.0) return half4(0.0, 0.0, 0.0, half(shade));
+    float3 b = mix(float3(bend.eval(q / 3.0).rgb), float3(bend2.eval(q2 / 3.0).rgb), turn);
+    float2 n = b.xy * 2.0 - 1.0;
+    float3 c = look(o - n * b.z * mix(reach, reach2, turn));
+    float a = dot(n / max(length(n), 0.05), float2(-0.5, -0.866));
+    float up = max(a, 0.0);
+    float down = max(-a, 0.0);
+    float hair = 1.0 - smoothstep(0.3 * dp, 1.5 * dp, d);
+    float veil = mix(veiled(glass, p.y, span), veiled(glass2, p2.y, span2), turn);
+    float add = hair * (0.10 + 0.50 * up * up * up + 0.20 * down * down * down) + b.z * b.z * 0.13 + dot(n, float2(-0.5, -0.866)) * 0.09;
+    c = clamp(c * (1.0 - veil) + veil + add, 0.0, 1.0);
+    return half4(half3(c * cover), half(cover + shade * (1.0 - cover)));
+}
 
 half4 main(float2 p) {
+    if (turn > 0.0) return morph(p);
     float2 q = p - off;
     float3 e = float3(edge.eval(q).rgb);
     float cover = e.b;
@@ -261,16 +312,19 @@ half4 main(float2 p) {
     float3 c = look(o + s);
     // Die Farben laufen am Rand minimal auseinander. Während eines Übergangs sieht das niemand
     if (mode < 0.5) c = float3(look(o + s * 0.94).r, c.g, look(o + s * 1.06).b);
-    float veil = 0.10 + 0.48 * glass - min(0.10, 0.20 * glass) * clamp((p.y - span.x) / (span.y - span.x), 0.0, 1.0);
+    float veil = veiled(glass, p.y, span);
     float add = e.r + b.z * b.z * 0.13 + dot(n, float2(-0.5, -0.866)) * 0.09;
     c = clamp(c * (1.0 - veil) + veil + add, 0.0, 1.0);
     return half4(half3(c * cover), half(cover + e.g * (1.0 - cover)));
 }
 """
 
-/** bend ist die Wölbung in einem Drittel der Auflösung, edge enthält Lichtkante, Schatten und Form. off ist ihr Versatz zum Widget. */
+/** Die Uhr, in die sich eine andere gerade verwandelt: wo sie steht, wie sie gestreckt ist und wie weit es schon ist. steps gilt von links nach rechts, right: Sie liegt rechts. */
+class Mate(val pic: ClockPic, val at: Offset, val grow: Offset, val turn: Float, val steps: Steps, val right: Boolean)
+
+/** bend ist die Wölbung in einem Drittel der Auflösung, face das Feld der Ziffern im Widget. edge enthält Lichtkante, Schatten und Form. off ist ihr Versatz zum Widget. */
 @RequiresApi(33)
-class ClockLens(wall: Wall, bend: Bitmap, private val edge: Bitmap, private val off: Offset, reach: Float, glass: Float, top: Float, bottom: Float) {
+class ClockLens(wall: Wall, private val bend: Bitmap, private val edge: Bitmap, private val face: Rect, private val off: Offset, private val reach: Float, private val glass: Float, private val top: Float, private val bottom: Float, dp: Float) {
     private val shader = RuntimeShader(CLOCK).apply {
         // Das sind Zahlen und keine Farben, deshalb ohne Farbumrechnung
         setInputBuffer("bend", BitmapShader(bend, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR })
@@ -281,12 +335,45 @@ class ClockLens(wall: Wall, bend: Bitmap, private val edge: Bitmap, private val 
         setFloatUniform("reach", reach)
         setFloatUniform("glass", glass)
         setFloatUniform("span", top, bottom)
+        setFloatUniform("dp", dp)
+        setFloatUniform("face", face.left, face.top, face.width, face.height)
+        for (n in listOf("bend2", "edge2", "key1", "key2")) setInputBuffer(n, smooth(NOTHING))
+        setFloatUniform("size1", 1f, 1f); setFloatUniform("size2", 1f, 1f); setFloatUniform("step1", 0f)
+        setFloatUniform("turn", 0f)
+        setFloatUniform("at2", 0f, 0f); setFloatUniform("off2", 0f, 0f); setFloatUniform("grow2", 1f, 1f); setFloatUniform("span2", 0f, 1f)
+        setFloatUniform("reach2", 0f); setFloatUniform("glass2", 0f)
     }
-    private val behind = Behind(shader, wall, (115 + 140 * glass) / 255)
+    private val haze = (115 + 140 * glass) / 255
+    private val behind = Behind(shader, wall, haze)
     private val paint = Paint()
+    private var other: ClockLens? = null
+    private var key: Bitmap? = null
 
-    fun draw(c: Canvas, at: Offset, next: Next?, grow: Offset = ONE) {
+    fun draw(c: Canvas, at: Offset, next: Next?, grow: Offset = ONE, mate: Mate? = null) {
         behind.set(next)
+        val o = mate?.pic?.lens
+        shader.setFloatUniform("turn", if (o == null) 0f else mate.turn)
+        shader.setFloatUniform("haze", if (o == null) haze else haze + (o.haze - haze) * mate.turn)
+        if (o != null) {
+            if (o !== other) {
+                other = o
+                shader.setInputBuffer("bend2", smooth(o.bend)); shader.setInputBuffer("edge2", smooth(o.edge))
+                shader.setFloatUniform("off2", o.off.x, o.off.y); shader.setFloatUniform("span2", o.top, o.bottom)
+                shader.setFloatUniform("reach2", o.reach); shader.setFloatUniform("glass2", o.glass)
+            }
+            // Zwischen welchen beiden Stufen die Form gerade steht
+            val s = mate.steps
+            val far = (if (mate.right) mate.turn else 1 - mate.turn).coerceIn(0f, 1f) * (s.pics.size - 1)
+            val n = far.toInt().coerceAtMost(s.pics.size - 2)
+            if (key !== s.pics[n]) {
+                key = s.pics[n]
+                shader.setInputBuffer("key1", smooth(s.pics[n])); shader.setInputBuffer("key2", smooth(s.pics[n + 1]))
+                shader.setFloatUniform("size1", s.sizes[n].width, s.sizes[n].height); shader.setFloatUniform("size2", s.sizes[n + 1].width, s.sizes[n + 1].height)
+            }
+            shader.setFloatUniform("step1", far - n)
+            shader.setFloatUniform("at2", mate.at.x, mate.at.y)
+            shader.setFloatUniform("grow2", mate.grow.x, mate.grow.y)
+        }
         shader.setFloatUniform("at", at.x, at.y)
         shader.setFloatUniform("grow", grow.x, grow.y)
         paint.shader = shader

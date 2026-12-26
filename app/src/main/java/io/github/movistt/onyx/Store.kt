@@ -133,7 +133,8 @@ class Store(val ctx: Context) {
     fun fits(page: Int, r: Int, c: Int, w: Int, h: Int, except: Long = -1) = items.fits(page, r, c, w, h, except, bare)
     private fun keepBare(s: Set<Int>) { if (s != bare) { bare = s; prefs.edit().putStringSet("bare", s.map { it.toString() }.toSet()).apply() } }
     private var walls by mutableStateOf<WallSet?>(null)
-    val wall get() = wallAt(0)
+    /** Der Hintergrund der Seite, auf der Onyx öffnet. Solange er fehlt, ist der Start noch nicht zu sehen. */
+    val wall get() = wallAt(lastPage.coerceIn(0, pages - 1))
     fun wallAt(p: Int) = walls?.at(p)
     /** Zu je zwei Hintergründen, wie der eine in den anderen übergeht. null heißt: verglichen und nicht ähnlich. */
     private var flows by mutableStateOf<Map<List<Any>, Flow?>>(emptyMap())
@@ -151,6 +152,9 @@ class Store(val ctx: Context) {
     }
     fun warpAt(p: Int) = warps[p]
     private suspend fun compareWalls(s: WallSet, pages: Int) {
+        // Vergleiche früherer Hintergründe brauchen nur Speicher
+        val used = (0 until pages - 1).mapNotNull { pairAt(s, it) }.toSet()
+        if (flows.keys.any { it !in used }) flows = flows.filterKeys { it in used }
         for (p in 0 until pages - 1) {
             val k = pairAt(s, p) ?: continue
             if (k in flows) continue
@@ -354,10 +358,11 @@ class Store(val ctx: Context) {
 
     private fun readItems(): List<Item> = runCatching {
         val a = JSONArray(prefs.getString("items", "[]"))
-        List(a.length()) { n -> a.getJSONObject(n).let { o ->
+        // Ein unlesbarer Eintrag darf nicht den ganzen Start kosten
+        (0 until a.length()).mapNotNull { n -> runCatching { a.getJSONObject(n).let { o ->
             val k = o.getJSONArray("kids")
-            Item(o.getLong("id"), Kind.valueOf(o.getString("kind")), o.getInt("p"), o.getInt("r"), o.getInt("c"), o.getInt("w"), o.getInt("h"), o.getString("key"), List(k.length()) { k.getString(it) }, o.getString("name"), o.getString("glyph"), o.getInt("wid"))
-        } }
+            Item(o.getLong("id"), Kind.valueOf(o.getString("kind")), o.getInt("p"), o.getInt("r"), o.getInt("c"), o.getInt("w"), o.getInt("h"), o.getString("key"), List(k.length()) { k.getString(it) }, o.getString("name"), o.getString("glyph"), o.getInt("wid")).also { if (it.kind == Kind.OWN) Own.valueOf(it.key) }
+        } }.getOrNull() }
     }.getOrDefault(emptyList())
 
     fun newId() = (items.maxOfOrNull { it.id } ?: 100L).coerceAtLeast(100L) + 1
@@ -475,9 +480,9 @@ class Store(val ctx: Context) {
         val have = walls?.img.orEmpty().filterValues { it.w == w && it.h == h }
         wallJob?.cancel()
         wallJob = scope.launch {
-            val names = (listOf(own[0] ?: base) + own.values + base).distinct()
+            val names = (listOf(own[lastPage.coerceIn(0, pages - 1)] ?: base, own[0] ?: base) + own.values + base).distinct()
             val img = have.filterKeys { it in names }.toMutableMap()
-            // Jedes Bild erscheint, sobald es geladen ist, das der ersten Seite zuerst
+            // Jedes Bild erscheint, sobald es geladen ist, das der Seite, auf der Onyx öffnet, zuerst
             for (n in names) if (n !in img) { img[n] = withContext(Dispatchers.Default) { Walls.load(ctx, n, w, h) }; walls = WallSet(base, own, img.toMap()) }
             walls = WallSet(base, own, img.toMap())
             for (n in names) img[n]?.takeIf { !it.ready }?.let { x -> img[n] = withContext(Dispatchers.Default) { Walls.withMask(ctx, n, x) }; walls = WallSet(base, own, img.toMap()) }
@@ -492,7 +497,7 @@ class Store(val ctx: Context) {
         if (withContext(Dispatchers.IO) { Walls.importPhoto(ctx, u, f, false) }) items.firstOrNull { it.id == id }?.let { o ->
             if (o.name.isNotEmpty()) File(ctx.filesDir, o.name).delete()
             replace(o.copy(name = f.name))
-        } else fail()
+        } ?: f.delete() else fail()
     }
 
     // ---------- Uhr, Akku, Wecker, Musik, Wetter

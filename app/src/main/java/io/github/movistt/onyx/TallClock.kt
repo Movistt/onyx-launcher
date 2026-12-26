@@ -9,7 +9,9 @@ import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.util.Half
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +22,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -32,6 +37,7 @@ import java.util.stream.IntStream
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -61,15 +67,18 @@ fun ClockLook.fit(w: Float, h: Float) = min((h - top(w)) / digit(w), if (high > 
 
 private fun strokes(text: String, full: Float, h: Float, look: ClockLook): Strokes {
     val w = full * look.size
-    val top = look.top(full)
+    return strokes(text, (full - w) / 2, look.top(full), w, look.digit(full) * look.fit(full, h))
+}
+
+/** Dieselben Ziffern in einem Feld der Breite w und Höhe high. */
+private fun strokes(text: String, left: Float, top: Float, w: Float, high: Float): Strokes {
     val colon = w * .062f
     val gap = w * .026f
-    val dw = look.digit(full)
+    val dw = w * .201f
     val s = dw * .33f
-    val high = dw * look.fit(full, h)
     val lines = mutableListOf<Path>()
     val dots = mutableListOf<Offset>()
-    var x = (full - w) / 2 + w * .015f
+    var x = left + w * .015f
     for (ch in text) {
         if (ch == ':') { for (y in listOf(.35f, .65f)) dots += Offset(x + colon / 2, top + high * y); x += colon + gap }
         else { lines += Path().also { digit(it, ch, x + s / 2, top + s / 2, x + dw - s / 2, top + high - s / 2) }; x += dw + gap }
@@ -107,7 +116,10 @@ private fun digit(p: Path, ch: Char, l: Float, t: Float, r: Float, b: Float) {
  * loose heißt: Das Motiv reicht hier nicht bis an die Uhr. Wandert es beim Wischen, kann es sie unterwegs trotzdem verdecken.
  * lens zeichnet sie in Bewegung, ab Android 13. Gibt es lens und cut, wird glass nie gebraucht und fehlt.
  */
-class ClockPic(val glass: Bitmap?, val cut: Bitmap?, val x: Float, val y: Float, val lens: ClockLens?, val loose: Boolean = false)
+class ClockPic(val glass: Bitmap?, val cut: Bitmap?, val x: Float, val y: Float, val lens: ClockLens?, val loose: Boolean = false) {
+    val w get() = (cut ?: glass)?.width ?: 0
+    val h get() = (cut ?: glass)?.height ?: 0
+}
 
 /**
  * Rechnet die Glas-Uhr einmal Bildpunkt für Bildpunkt aus. Weil der Abstand zur Mittellinie genau bekannt ist, sind Rand und
@@ -247,7 +259,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
     val lens = if (edge != null && android.os.Build.VERSION.SDK_INT >= 33) {
         fun half(v: Float) = ((v * .5f + .5f).coerceIn(0f, 1f) * 255 + .5f).toInt()
         val bend = IntArray(lw * lh) { 0xFF000000.toInt() or (half(gx[it]) shl 16) or (half(gy[it]) shl 8) or (slope[it].coerceIn(0f, 1f) * 255 + .5f).toInt() }
-        ClockLens(wall!!, Bitmap.createBitmap(bend, lw, lh, Bitmap.Config.ARGB_8888), Bitmap.createBitmap(edge, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, Offset(ox.toFloat(), oy.toFloat()), r * 1.1f, look.glass, y0, k.bottom)
+        ClockLens(wall!!, Bitmap.createBitmap(bend, lw, lh, Bitmap.Config.ARGB_8888), Bitmap.createBitmap(edge, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, look.face(w, h), Offset(ox.toFloat(), oy.toFloat()), r * 1.1f, look.glass, y0, k.bottom, dp)
     } else null
 
     // ---------- Dasselbe mit dem Motiv davor. Dessen Schablone ist klein, deshalb wird ihre Kante hier glatt nachgezogen
@@ -262,6 +274,59 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
         out[i] = (((out[i] ushr 24) * keep + .5f).toInt() shl 24) or (out[i] and 0xFFFFFF)
     }
     return ClockPic(pic.takeIf { lens == null }, Bitmap.createBitmap(out, bw, bh, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }, ox.toFloat(), oy.toFloat(), lens)
+}
+
+/** Formen auf dem Weg von einer Glas-Uhr zur anderen: je Stufe der Abstand zum Rand der Ziffern in einem Drittel der Auflösung, und wie groß ihr Feld dort ist. */
+class Steps(val pics: List<Bitmap>, val sizes: List<Size>)
+
+/** Das Feld, das die Ziffern in ihrem Widget einnehmen. */
+fun ClockLook.face(w: Float, h: Float): Rect { val side = w * (1 - size) / 2; return Rect(side, top(w), w - side, low(w, h)) }
+
+/** Je verschiedener die beiden Uhren, desto mehr Stufen. So passen zwei benachbarte fast genau aufeinander. */
+fun bakeSteps(time: String, a: Size, b: Size): Steps {
+    val apart = max(abs(ln((a.height / a.width) / (b.height / b.width))), abs(ln(a.width / b.width)) / 3)
+    val n = ceil(apart * 14).toInt().coerceIn(1, 10)
+    val sizes = List(n + 1) { lerp(a, b, it / n.toFloat()) }
+    return Steps(sizes.parallelStream().map { far(strokes(time, SPAN, SPAN, it.width, it.height), it) }.toList(), sizes)
+}
+
+private fun far(k: Strokes, size: Size): Bitmap {
+    val w = ceil((size.width + 2 * SPAN) / 3).toInt() + 1
+    val h = ceil((size.height + 2 * SPAN) / 3).toInt() + 1
+    val d = FloatArray(w * h) { -SPAN }
+    fun segment(ax: Float, ay: Float, bx: Float, by: Float, r: Float) {
+        val reach = r + SPAN
+        val ux = bx - ax
+        val uy = by - ay
+        val len = ux * ux + uy * uy
+        for (y in max(0, floor((min(ay, by) - reach) / 3).toInt())..min(h - 1, ceil((max(ay, by) + reach) / 3).toInt())) for (x in max(0, floor((min(ax, bx) - reach) / 3).toInt())..min(w - 1, ceil((max(ax, bx) + reach) / 3).toInt())) {
+            val px = x * 3 + 1.5f - ax
+            val py = y * 3 + 1.5f - ay
+            val t = if (len > 0) ((px * ux + py * uy) / len).coerceIn(0f, 1f) else 0f
+            val vx = px - ux * t
+            val vy = py - uy * t
+            val l = r - sqrt(vx * vx + vy * vy)
+            val i = y * w + x
+            if (l > d[i]) d[i] = l
+        }
+    }
+    val a = FloatArray(2)
+    val b = FloatArray(2)
+    for (line in k.lines) {
+        val m = PathMeasure(line, false)
+        do {
+            val n = max(1, ceil(m.length / 12).toInt())
+            if (!m.getPosTan(0f, a, null)) continue
+            for (i in 1..n) { m.getPosTan(m.length * i / n, b, null); segment(a[0], a[1], b[0], b[1], k.width / 2); a[0] = b[0]; a[1] = b[1] }
+        } while (m.nextContour())
+    }
+    for (o in k.dots) segment(o.x, o.y, o.x, o.y, k.dot)
+    // Halbe Kommazahlen, 256 Stufen wären am Rand zu grob
+    val out = java.nio.ShortBuffer.allocate(d.size * 4)
+    val one = Half.toHalf(1f)
+    for (v in d) { out.put(Half.toHalf(v)); out.put(0); out.put(0); out.put(one) }
+    out.rewind()
+    return Bitmap.createBitmap(w, h, Bitmap.Config.RGBA_F16).also { it.copyPixelsFromBuffer(out) }
 }
 
 /** Mittelwert über ein Quadrat, laufend gerechnet und damit unabhängig von der Größe gleich schnell. */
@@ -296,16 +361,21 @@ private object Baked {
 /**
  * Zeichnet die Glas-Uhr. spot ist ihr fester Platz auf dem Bildschirm, at der gerade sichtbare. Beim Wischen läuft das Motiv
  * mit dem Hintergrund und nicht mit der Uhr, und next liefert den Hintergrund der Nachbarseite. Ohne at gibt es kein Motiv davor.
+ * mate ist die Uhr nebenan, in die sich diese gerade verwandelt, ready meldet das fertige Bild für sie.
  */
 @Composable
-fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook(), next: (() -> Next?)? = null, grow: (() -> Offset)? = null, zoom: () -> Float = { 1f }): Modifier {
+fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean, at: (() -> Offset)?, look: ClockLook = ClockLook(), next: (() -> Next?)? = null, grow: (() -> Offset)? = null, mate: (() -> Mate?)? = null, ready: ((ClockPic?) -> Unit)? = null, zoom: () -> Float = { 1f }): Modifier {
     val dp = LocalDensity.current.density
     var size by remember { mutableStateOf(IntSize.Zero) }
     val order = Order(time, wall, spot, depth, size, look)
     val newest by rememberUpdatedState(order)
     var last by remember { mutableStateOf<Pair<Order, ClockPic>?>(null) }
-    // Bis das neue Bild fertig ist, bleibt das alte stehen, auch beim Anpassen. Bei neuem Hintergrund oder Platz passt es nicht mehr
-    val pic = Baked.get(order) ?: last?.takeIf { (o) -> o.wall === wall && o.spot == spot && o.depth == depth }?.second
+    // Bis das neue Bild fertig ist, bleibt das alte stehen, auch beim Anpassen. An einem neuen Platz stimmt darin nur noch die Form,
+    // den Blick durch das Glas rechnet dann lens. Ohne lens oder bei einem anderen Hintergrund passt es nicht mehr
+    val fresh = Baked.get(order)
+    val fits = last?.first?.let { it.wall === wall && it.spot == spot && it.depth == depth } == true
+    val pic = fresh ?: last?.takeIf { (o, p) -> fits || p.lens != null && o.wall?.sharp === wall?.sharp }?.second
+    if (ready != null) { LaunchedEffect(pic) { ready(pic) }; DisposableEffect(Unit) { onDispose { ready(null) } } }
     // Eins nach dem anderen: Während eine Uhr rechnet, zählt danach nur der neueste Wunsch. So staut sich am Regler nichts
     LaunchedEffect(Unit) {
         snapshotFlow { newest }.collect { o ->
@@ -323,8 +393,37 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
             val z = zoom()
             val g = grow?.invoke() ?: ONE
             val n = next?.invoke()
-            val still = o == null || abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f && z >= 1f && n == null && g == ONE
+            val still = (fresh != null || fits) && (o == null || abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f && z >= 1f && n == null && g == ONE)
             fun glass() { if (p.glass != null && (still || p.lens == null)) c.drawBitmap(p.glass, p.x, p.y, null) else if (android.os.Build.VERSION.SDK_INT >= 33) p.lens?.draw(c, o ?: spot, n, g) }
+            val pair = mate?.invoke()
+            if (pair != null && o != null && p.lens != null && android.os.Build.VERSION.SDK_INT >= 33) {
+                // Beide Uhren rechnen dasselbe Bild. Deshalb fällt nicht auf, wenn auf halbem Weg die andere übernimmt
+                val mine = p.cut != null || p.loose
+                val yours = pair.pic.cut != null || pair.pic.loose
+                val here = n?.wall ?: wall
+                if (!mine && !yours || wall == null) { p.lens.draw(c, o, n, g, pair); return@drawIntoCanvas }
+                c.saveLayer(p.x, p.y, p.x + p.w, p.y + p.h, null)
+                p.lens.draw(c, o, n, g, pair)
+                fun hide(w: Wall, a: Float) {
+                    val f = w.front ?: return
+                    m.setScale(w.w / f.width.toFloat(), w.h / f.height.toFloat()); m.postTranslate(-o.x, -o.y); m.postScale(1 / g.x, 1 / g.y)
+                    cut.alpha = (a.coerceIn(0f, 1f) * 255).roundToInt(); c.drawBitmap(f, m, cut)
+                }
+                val part = n?.part ?: pair.turn
+                if (n?.warp != null) {
+                    // Verdeckt das Motiv nur eine der beiden, geht oder kommt das unterwegs weich
+                    val a = (if (mine) 1f - part else 0f) + (if (yours) part else 0f)
+                    cut.alpha = ((if (mine && yours) 1f else a) * 255).roundToInt()
+                    m.setTranslate(-o.x, -o.y); m.postScale(1 / g.x, 1 / g.y); c.concat(m)
+                    n.warp.cut(c, if (n.right) n.part else 1 - n.part, cut)
+                } else if (here !== wall) {
+                    // Die Uhr bleibt, die Motive blenden über. Jedes verdeckt sie so weit, wie es selbst zu sehen ist
+                    if (p.cut != null) hide(wall, 1 - part)
+                    if (pair.pic.cut != null) hide(here!!, part)
+                } else hide(wall, (if (p.cut != null) 1f - part else 0f) + (if (pair.pic.cut != null) part else 0f))
+                c.restore()
+                return@drawIntoCanvas
+            }
             val passing = p.cut == null && p.loose && n?.warp?.flow?.byFront == true
             val size = p.cut ?: p.glass.takeIf { passing }
             if (size == null || o == null || front == null) glass()

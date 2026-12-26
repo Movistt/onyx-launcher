@@ -102,6 +102,12 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
     /** Die laufende Berührung war ein langes Drücken. */
     var held = false
     var geo by mutableStateOf<Geo?>(null)
+    /** Die fertigen Glas-Uhren nach Nummer ihres Widgets, damit sich zwei beim Wischen ineinander verwandeln können. */
+    val clocks = mutableStateMapOf<Long, ClockPic>()
+    /** Zu zwei Glas-Uhren nebeneinander die Zwischenformen, von links nach rechts. */
+    val steps = mutableStateMapOf<Pair<Long, Long>, Steps>()
+    /** Verwandeln sich beim Wischen von Seite p nach rechts zwei Glas-Uhren ineinander? */
+    fun joined(p: Int) = steps.keys.any { (a, b) -> clocks[a]?.lens != null && clocks[b]?.lens != null && store.items.any { it.id == a && it.page == p } }
     lateinit var pager: PagerState
     val fog = Animatable(0f)
     /** Wie weit das App-Menü hochgezogen ist: 0 = nicht zu sehen, 1 = offen. Folgt dem Finger. */
@@ -233,8 +239,11 @@ fun HomeScreen(ui: Ui) {
                 else if (b != null && b !== a && far > .001f) {
                     drawImage(b.sharp, dstSize = full, alpha = far)
                     // Wo ein Motiv vor der Uhr steht, bleibt es stehen, bis die Uhr fast weg ist. Sonst schiene sie durch
-                    fronts[at.toInt()]?.draw(drawContext.canvas.nativeCanvas, hold(far))
-                    fronts[at.toInt() + 1]?.draw(drawContext.canvas.nativeCanvas, hold(1 - far))
+                    // Verwandelt sie sich dagegen in die Uhr nebenan, bleibt sie da und schneidet sich selbst aus
+                    if (!ui.joined(at.toInt())) {
+                        fronts[at.toInt()]?.draw(drawContext.canvas.nativeCanvas, hold(far))
+                        fronts[at.toInt() + 1]?.draw(drawContext.canvas.nativeCanvas, hold(1 - far))
+                    }
                 }
                 val up = ui.rise
                 if (up > 0f) (if (far > .5f) b ?: a else a)?.let { w -> soft.alpha = (up * 255).roundToInt(); drawContext.canvas.nativeCanvas.drawBitmap(w.blur, null, android.graphics.Rect(0, 0, full.width, full.height), soft) }
@@ -257,7 +266,24 @@ fun HomeScreen(ui: Ui) {
                                 val twin = { val far = pos() - p; if (far > .001f) right else if (far < -.001f) left else null }
                                 val way = { abs(pos() - p).coerceAtMost(1f) }
                                 val spot = { j: Item -> meet(geo, i, j, way()) }
-                                val how = { j: Item -> store.morph(i, j) }
+                                val tall = i.kind == Kind.OWN && i.key == Own.TALL.name
+                                val pair = { twin()?.takeIf { tall && it.key == i.key && ui.clocks[i.id]?.lens != null }?.let { j -> ui.clocks[j.id]?.takeIf { it.lens != null }?.let { pic ->
+                                    val toRight = j.page > i.page
+                                    val steps = ui.steps[if (toRight) i.id to j.id else j.id to i.id] ?: return@let null
+                                    val to = meet(geo, j, i, 1 - way())
+                                    val b = geo.rect(j)
+                                    Mate(pic, to.topLeft, Offset(to.width / b.width, to.height / b.height), way(), steps, toRight)
+                                } } }
+                                if (tall && right?.key == i.key && android.os.Build.VERSION.SDK_INT >= 33) {
+                                    val b = geo.rect(right)
+                                    val time = store.now.de("HH:mm")
+                                    val one = ClockLook.of(i.glyph).face(r.width, r.height).size
+                                    val two = ClockLook.of(right.glyph).face(b.width, b.height).size
+                                    LaunchedEffect(time, one, two, right.id) { ui.steps[i.id to right.id] = withContext(Dispatchers.Default) { bakeSteps(time, one, two) } }
+                                    DisposableEffect(right.id) { onDispose { ui.steps.remove(i.id to right.id) } }
+                                }
+                                // Zwei Glas-Uhren zeigen unterwegs beide dieselbe Zwischenform, also genügt immer eine davon
+                                val how = { j: Item -> if (tall && pair() != null) Morph.SWAP else store.morph(i, j) }
                                 val glass = { j: Item -> i.kind == Kind.OWN && j.kind == Kind.OWN && how(j) == Morph.THROUGH && !Own.valueOf(i.key).bare && !Own.valueOf(j.key).bare }
                                 ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
                                     val j = twin()
@@ -265,8 +291,8 @@ fun HomeScreen(ui: Ui) {
                                     if (j == null) { translationX = wave(); alpha = if (gone) 0f else 1f; return@graphicsLayer }
                                     val to = spot(j)
                                     transformOrigin = TransformOrigin(0f, 0f)
-                                    translationX = to.left - r.left - pageX
-                                    translationY = to.top - r.top
+                                    translationX = to.left - r.left.roundToInt() - pageX
+                                    translationY = to.top - r.top.roundToInt()
                                     scaleX = to.width / r.width
                                     scaleY = to.height / r.height
                                     val first = j.page > i.page
@@ -281,7 +307,14 @@ fun HomeScreen(ui: Ui) {
                                     // Beim Wischen blendet der Hintergrund über, das Glas muss dasselbe zeigen
                                     val far = pos() - p
                                     store.wallAt(if (far < 0) p - 1 else p + 1)?.takeIf { abs(far) > .001f && it !== store.wallAt(p) }?.let { Next(it, abs(far).coerceAtMost(1f), store.warpAt(if (far < 0) p - 1 else p), far > 0) }
-                                }) { twin()?.let { spot(it).topLeft } ?: Offset(r.left + (p - pos()) * W + wave(), r.top) }
+                                }, mate = if (tall && (left != null || right != null)) pair else null, title = if (!tall) null else { {
+                                    // Auch das Datum darüber wächst nur mit, statt verzerrt zu werden
+                                    twin()?.takeIf { pair() != null }?.let { j ->
+                                        val b = geo.rect(j)
+                                        val big = b.width * ClockLook.of(j.glyph).date() / (r.width * ClockLook.of(i.glyph).date())
+                                        Offset(1 + (big - 1) * way(), r.top + (b.top - r.top) * way() - spot(j).top)
+                                    }
+                                } }, ready = if (tall) { { if (it != null) ui.clocks[i.id] = it else ui.clocks.remove(i.id) } } else null) { twin()?.let { spot(it).topLeft } ?: Offset(r.left + (p - pos()) * W + wave(), r.top) }
                             }
                         }
                     }
@@ -349,7 +382,8 @@ private fun Store.morph(a: Item, b: Item): Morph {
     val tall = a.key == Own.TALL.name && b.key == a.key
     fun bareCopy(i: Item) = i.copy(id = 0, page = 0, r = 0, c = 0)
     return when {
-        a.kind == Kind.EXT -> Morph.COVER
+        // Ein fremdes Widget ordnet sich in jeder Größe anders an, übereinander sähe man es doppelt
+        a.kind == Kind.EXT -> if (a.w == b.w && a.h == b.h) Morph.COVER else Morph.THROUGH
         bareCopy(a) == bareCopy(b) && !(tall && wallAt(a.page) !== wallAt(b.page)) -> Morph.SWAP
         tall || a.kind == Kind.OWN && a.key == Own.PHOTO.name && b.key == a.key -> Morph.COVER
         else -> Morph.THROUGH
@@ -357,7 +391,7 @@ private fun Store.morph(a: Item, b: Item): Morph {
 }
 
 @Composable
-fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)? = null, ink: (() -> Float)? = null, grow: (() -> Offset)? = null, at: (() -> Offset)?) {
+fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)? = null, ink: (() -> Float)? = null, grow: (() -> Offset)? = null, mate: (() -> Mate?)? = null, title: (() -> Offset?)? = null, ready: ((ClockPic?) -> Unit)? = null, at: (() -> Offset)?) {
     val store = ui.store
     val d = LocalDensity.current
     val r = geo.rect(i)
@@ -389,9 +423,14 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)?
         val look = remember(i.glyph) { ClockLook.of(i.glyph) }
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next, grow) { ui.zoom } else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, grow, at))) {
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next, grow, mate, ready) { ui.zoom } else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, grow, at))) {
             // Wird das Feld gerade gestreckt, bleibt der Inhalt unverzerrt in der Mitte. Uhr und Foto füllen es dagegen ganz
-            Box(if (grow == null || type == Own.TALL || type == Own.PHOTO) Modifier else Modifier.graphicsLayer { val g = grow(); val u = min(g.x, g.y); scaleX = u / g.x; scaleY = u / g.y; alpha = ink?.invoke() ?: 1f }) { OwnWidget(store, type, w, h, radius, i.name, look, { ui.act.flipTimer() }) { ui.over = Over.Access } }
+            Box(if (type == Own.TALL && grow != null && title != null) Modifier.graphicsLayer {
+                val (big, top) = title() ?: return@graphicsLayer
+                val g = grow()
+                transformOrigin = TransformOrigin(.5f, 0f)
+                scaleX = big / g.x; scaleY = big / g.y; translationY = top / g.y
+            } else if (grow == null || type == Own.TALL || type == Own.PHOTO) Modifier else Modifier.graphicsLayer { val g = grow(); val u = min(g.x, g.y); scaleX = u / g.x; scaleY = u / g.y; alpha = ink?.invoke() ?: 1f }) { OwnWidget(store, type, w, h, radius, i.name, look, { ui.act.flipTimer() }) { ui.over = Over.Access } }
         }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
@@ -536,6 +575,8 @@ private fun Ui.drop(g: Geo) {
     }
     val c = ((d.rect.left + at.x - d.start.x - g.x(0)) / g.cw).roundToInt().coerceIn(0, COLS - i.w)
     if (i.w * i.h == 1 && at.y > g.dockY && store.dockOn(p)) { if (l.fits(-1, 0, c, 1, 1, i.id)) store.replace(i.copy(page = -1, r = 0, c = c)); return }
+    // Was sieben Reihen hoch ist, passt nur auf eine Seite ohne Leiste
+    if (i.h > store.bare.rows(p)) { toast = "Zu hoch für eine Seite mit Leiste"; return }
     val r = ((d.rect.top + at.y - d.start.y - g.y(0)) / g.ch).roundToInt().coerceIn(0, store.bare.rows(p) - i.h)
     if (store.fits(p, r, c, i.w, i.h, i.id)) { store.replace(i.copy(page = p, r = r, c = c)); go(p) }
 }

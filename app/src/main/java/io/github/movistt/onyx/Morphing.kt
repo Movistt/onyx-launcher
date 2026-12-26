@@ -597,6 +597,8 @@ fun compare(a: Sight, b: Sight, kin: Boolean = false): Flow? {
                 var far = 0; var n = 0
                 for (i in a.big.indices) if (la.hole[i] < .02f && lb.hole[i] < .02f) { if (abs(a.big[i] - b.big[i]) > .03f) far++; n++ }
                 val mixed = n == 0 || far > n * .5f
+                // Rückt ein Motiv, das bis an den Bildrand reicht, von ihm weg, klafft dort eine Lücke. Vor fremdem Himmel sähe man sie
+                if (mixed && !kin && ma.indices.any { ma[it] > .5f && (it % w == 0 || it % w == w - 1) && abs(way.first[it]) > w * .04f }) return null
                 return wholeFlow(way.first, way.second, w, h, la to lb, mixed, if (mixed) null else ({ go, back -> glow(a, b, la, lb, go, back) }))
             }
         }
@@ -739,10 +741,13 @@ class Warp(private val a: Wall, private val b: Wall, val flow: Flow) {
             i += 2
         }
     }
-    /** Halbe Kommazahlen, weil 256 Stufen für einen ruhigen Weg nicht reichen. */
+    /**
+     * Halbe Kommazahlen, um null herum: Nur dort sind sie fein genug. Um .5 herum wären es Sprünge von fast fünf Bildpunkten,
+     * und langsames Wischen würde stocken.
+     */
     private fun card(d: FloatArray): Bitmap {
         val b = java.nio.ShortBuffer.allocate(d.size * 2)
-        for (i in d.indices step 2) { b.put(Half.toHalf(d[i] * .25f + .5f)); b.put(Half.toHalf(d[i + 1] * .25f + .5f)); b.put(0); b.put(Half.toHalf(1f)) }
+        for (i in d.indices step 2) { b.put(Half.toHalf(d[i])); b.put(Half.toHalf(d[i + 1])); b.put(0); b.put(Half.toHalf(1f)) }
         b.rewind()
         return Bitmap.createBitmap(Flow.COLS + 1, Flow.ROWS + 1, Bitmap.Config.RGBA_F16).also { it.copyPixelsFromBuffer(b) }
     }
