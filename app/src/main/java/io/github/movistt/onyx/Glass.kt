@@ -27,7 +27,7 @@ uniform float part;
 uniform float haze;
 // Geht ein Hintergrund in den anderen über, sagen zwei kleine Karten, welche Stelle jedes Bildes gerade hier zu sehen ist.
 // mode 1: Das ganze Bild wandert. mode 2: Nur das Objekt in den Schablonen wandert, dahinter bleibt alles stehen.
-// mode 3: Ebenso, aber die Hintergründe sind verschieden. Was hinter dem Objekt liegt, steht dann in zwei eigenen Bildern.
+// mode 3: Ebenso, aber die Hintergründe sind verschieden. plate ist je Bild der weiche Hintergrund ohne das Objekt.
 uniform shader mapA;
 uniform shader mapB;
 uniform shader maskA;
@@ -55,14 +55,27 @@ float3 look(float2 p) {
     float2 k = maskSize / screen;
     float3 a0 = first(p);
     float3 b0 = second(p);
-    // Wo das Objekt im einen Bild steht, zeigt das andere, was dahinter liegt
-    float3 a1 = mode < 2.5 ? b0 : float3(plateA.eval(p * k).rgb);
-    float3 b1 = mode < 2.5 ? a0 : float3(plateB.eval(p * k).rgb);
-    float3 back = mix(mix(a0, a1, float(maskA.eval(p * k).g)), mix(b0, b1, float(maskB.eval(p * k).g)), part);
+    float3 ma = float3(maskA.eval(p * k).rgb);
+    float hb = float(maskB.eval(p * k).g);
+    // Dahinter zwei Schichten. Der weiche Schein wandert mit, wo er zum Objekt gehört
+    float3 la = float3(plateA.eval(p * k).rgb);
+    float3 lb = float3(plateB.eval(p * k).rgb);
+    float3 back = mix(la, lb, part);
+    if (ma.b > 0.004) back = mix(back, mix(float3(plateA.eval(a * k).rgb), float3(plateB.eval(b * k).rgb), part), ma.b);
+    // Feines wie Sterne steht still. Wo das Objekt es in einem Bild verdeckt, kommt es ganz aus dem anderen
+    float wa = (1.0 - ma.g) * (1.0 - part);
+    float wb = (1.0 - hb) * part;
+    // Hinter Glas ist davon kaum etwas zu sehen. Das weiche Bild darf hier nicht dienen, in ihm hängt noch der Schein des Objekts
+    float3 fine = ((float3(sharp.eval(p).rgb) - la) * wa + (float3(sharp2.eval(p).rgb) - lb) * wb) * (1.0 - haze);
+    if (mode < 2.5) fine *= clamp(2.0 - ma.g - hb, 0.0, 1.0) / max(wa + wb, 0.02);
+    back = clamp(back + fine, 0.0, 1.0);
     float fa = float(maskA.eval(a * k).r) * (1.0 - part);
     float fb = float(maskB.eval(b * k).r) * part;
     float f = fa + fb;
-    float3 c = f > 0.001 ? mix(back, (first(a) * fa + second(b) * fb) / f, f) : back;
+    // Am Bildrand kommt das Objekt aus dem Bild, das dort noch etwas zeigt
+    float ga = fa * (inside(a) + 0.001);
+    float gb = fb * (inside(b) + 0.001);
+    float3 c = f > 0.001 ? mix(back, (first(a) * ga + second(b) * gb) / (ga + gb), f) : back;
     // Ganz am Anfang und am Ende steht genau das jeweilige Bild da
     float e = smoothstep(0.0, 0.05, part) * smoothstep(0.0, 0.05, 1.0 - part);
     return mix(part < 0.5 ? a0 : b0, c, e);

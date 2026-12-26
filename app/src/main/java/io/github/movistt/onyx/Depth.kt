@@ -115,7 +115,113 @@ fun foreground(px: IntArray, w: Int, h: Int): BooleanArray? {
         val score = edge / (1 + .25f * max(0f, count / w.toFloat() - 1.5f))
         if (edge > 22 && score > top * 1.12f) { top = score; best = fg }
     }
+    best?.let { fg -> val l = FloatArray(n) { (d[0][it] + d[1][it] + d[2][it]) / 3 }; darkRock(fg, l, w, h); repeat(2) { clearGlow(fg, l, w, h) }; grounded(fg, w, h) }
     return best
+}
+
+/** Lose Teile, die nicht mehr bis zum unteren Rand reichen, gehören nicht zum Motiv. */
+private fun grounded(fg: BooleanArray, w: Int, h: Int) {
+    val keep = BooleanArray(fg.size)
+    val queue = IntArray(fg.size)
+    var tail = 0; var head = 0
+    for (i in (h - 1) * w until h * w) if (fg[i]) { keep[i] = true; queue[tail++] = i }
+    while (head < tail) { val i = queue[head++]; for (j in intArrayOf(if (i % w > 0) i - 1 else i, if (i % w < w - 1) i + 1 else i, i - w, i + w)) if (j in fg.indices && fg[j] && !keep[j]) { keep[j] = true; queue[tail++] = j } }
+    keep.copyInto(fg)
+}
+
+/** Dunkler Fels, in den sich der Himmel hineingefressen hat, gehört zum Motiv zurück: deutlich dunkler als der Himmel darüber und mitten im Motiv. */
+private fun darkRock(fg: BooleanArray, l: FloatArray, w: Int, h: Int) {
+    val n = w * h
+    val dark = BooleanArray(n)
+    for (x in 0 until w) {
+        var sky = l[x]
+        var from = -1
+        for (y in 0 until h) {
+            val i = y * w + x
+            if (fg[i]) { if (from >= 0) for (k in from until y) dark[k * w + x] = true; break }
+            // Ab der ersten dunklen Stelle zählt alles bis zum Motiv, auch helle Streifen im Fels
+            if (from >= 0) { if (y - from > h / 12) from = -1 }
+            else if (sky > 20 && y < h - 4 && (0..3).all { l[i + it * w] < sky * .7f }) from = y
+            else sky += (min(l[i], sky + 20) - sky) * .12f
+        }
+    }
+    val seen = BooleanArray(n)
+    val queue = IntArray(n)
+    var back = false
+    for (s in 0 until n) {
+        if (!dark[s] || seen[s]) continue
+        var tail = 0; var head = 0; var rim = 0; var touch = 0
+        queue[tail++] = s; seen[s] = true
+        while (head < tail) { val i = queue[head++]; for (j in intArrayOf(i - 1, i + 1, i - w, i + w)) if (j in 0 until n) { if (dark[j]) { if (!seen[j]) { seen[j] = true; queue[tail++] = j } } else { rim++; if (fg[j]) touch++ } } }
+        // Schmale Säume und Wolken sind kein Fels
+        if (tail in (n / 5000)..(n / 20) && touch > rim * .3f && tail > rim) { for (k in 0 until tail) fg[queue[k]] = true; back = true }
+    }
+    if (!back) return
+    // Kleine Löcher, die dabei im Fels übrig bleiben
+    seen.fill(false)
+    for (s in 0 until n) {
+        if (fg[s] || seen[s]) continue
+        var tail = 0; var head = 0
+        queue[tail++] = s; seen[s] = true
+        while (head < tail) { val i = queue[head++]; for (j in intArrayOf(i - 1, i + 1, i - w, i + w)) if (j in 0 until n && !fg[j] && !seen[j]) { seen[j] = true; queue[tail++] = j } }
+        if (tail < n / 2000) for (k in 0 until tail) fg[queue[k]] = true
+    }
+}
+
+/**
+ * Heller Dunst am Horizont zwischen zwei Gipfeln wird schnell so hell, dass er nicht mehr zum Himmel zu gehören scheint, und die Uhr
+ * würde an ihm abgeschnitten statt am Berg. Solche Stellen sind glatt, liegen direkt unter dem Himmel, sind mindestens so hell wie er,
+ * und erst darunter kommt die kräftige Kante.
+ */
+private fun clearGlow(fg: BooleanArray, l: FloatArray, w: Int, h: Int) {
+    val n = w * h
+    val reach = max(8, w / 22)
+    val total = fg.count { it }
+    val smooth = BooleanArray(n)
+    for (y in 2 until h - 2) for (x in 2 until w - 2) {
+        val i = y * w + x
+        if (!fg[i]) continue
+        var lo = 255f; var hi = 0f
+        for (j in -2..2 step 2) for (k in -2..2 step 2) { val v = l[i + j * w + k]; lo = min(lo, v); hi = max(hi, v) }
+        smooth[i] = hi - lo < 11
+    }
+    val seen = BooleanArray(n)
+    val queue = IntArray(n)
+    for (s in 0 until n) {
+        if (!smooth[s] || seen[s]) continue
+        var tail = 0; var head = 0
+        queue[tail++] = s; seen[s] = true
+        while (head < tail) { val i = queue[head++]; for (j in intArrayOf(i - 1, i + 1, i - w, i + w)) if (j in 0 until n && smooth[j] && !seen[j] && abs(l[j] - l[i]) < 6) { seen[j] = true; queue[tail++] = j } }
+        if (tail < n * .0004f || tail > total * .15f) continue
+        val top = IntArray(w) { h }
+        val low = IntArray(w) { -1 }
+        for (k in 0 until tail) { val x = queue[k] % w; val y = queue[k] / w; top[x] = min(top[x], y); low[x] = max(low[x], y) }
+        var cols = 0; var open = 0; var up = 0f; var down = 0f; var bright = 0f
+        val from = IntArray(w)
+        for (x in 0 until w) if (low[x] >= 0) {
+            cols++
+            var y = top[x]
+            while (y > 0 && top[x] - y <= reach && fg[y * w + x]) y--
+            if (fg[y * w + x] || y < 8) continue
+            open++; from[x] = y
+            val sky = l[(y - 6) * w + x]
+            val here = l[min(low[x], top[x] + 4) * w + x]
+            bright += here - sky; up += abs(here - sky)
+            down += abs(l[min(h - 1, low[x] + 9) * w + x] - l[low[x] * w + x])
+        }
+        if (cols < w / 60 || open < cols * .6f || bright / open < -5 || down / open < 20 || down < up * 1.15f) continue
+        for (k in 0 until tail) fg[queue[k]] = false
+        for (x in 0 until w) if (from[x] > 0) for (y in from[x]..top[x]) fg[y * w + x] = false
+        // Darüber kann nichts vom Motiv schweben
+        for (x in 0 until w) {
+            val c = (max(0, x - reach / 2)..min(w - 1, x + reach / 2)).filter { low[it] >= 0 }.minByOrNull { abs(it - x) } ?: continue
+            for (y in max(6, top[c] - reach)..top[c]) if (l[y * w + x] > l[(y - 6) * w + x] * .7f) fg[y * w + x] = false
+        }
+        // Bis an die Kante heran, die glatte Fläche endet kurz davor
+        var ring = tail
+        head = 0
+        repeat(5) { val end = ring; while (head < end) { val i = queue[head++]; for (j in intArrayOf(i - 1, i + 1, i - w, i + w)) if (j in 0 until n && fg[j] && !seen[j] && abs(l[j] - l[i]) < 16) { seen[j] = true; fg[j] = false; if (ring < n) queue[ring++] = j } } }
+    }
 }
 
 /** Passt die Uhr hinter das Motiv? Etwas muss verdeckt sein, aber die Ziffern bleiben oben frei und lesbar. own = mitgelieferte Bilder. */

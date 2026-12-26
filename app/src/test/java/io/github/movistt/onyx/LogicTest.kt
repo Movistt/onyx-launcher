@@ -106,6 +106,37 @@ class LogicTest {
         val k = (320 * Flow.ROWS / 568 * (Flow.COLS + 1) + Flow.COLS / 2) * 2 + 1
         assertTrue("Gipfel wächst: ${g.go[k]}", g.go[k] < -.12f)
     }
+    /** Zwei dunkle Gipfel, dazwischen heller Dunst, darüber ein Himmel mit Sternen. up verschiebt Berg und Dunst nach oben, nicht die Sterne. */
+    private fun valley(w: Int, h: Int, up: Int): Pair<FloatArray, BooleanArray> {
+        val rock = BooleanArray(w * h)
+        val r = java.util.Random(3)
+        val a = FloatArray(w * h) {
+            val x = it % w; val y = it / w + up
+            val ridge = h * .55f + minOf(kotlin.math.abs(x - w * .3f), kotlin.math.abs(x - w * .85f)) * .9f + 3 * kotlin.math.sin(x / 4f)
+            rock[it] = y >= ridge
+            if (rock[it]) .03f + .08f * (kotlin.math.sin(x / 3f) * kotlin.math.cos(y / 4f)).coerceAtLeast(0f) else .2f + .4f * kotlin.math.exp(-((ridge - y) / (h * .05f) + kotlin.math.abs(x - w * .575f) / (w * .16f)))
+        }
+        repeat(w * h / 400) { val i = r.nextInt(w * h); val v = .5f + r.nextFloat() / 2; if (!rock[i] && i / w < h * .45f) a[i] = v }
+        return a to rock
+    }
+    @Test fun dunstIstKeinBerg() {
+        val w = 270; val h = 600
+        val (a, rock) = valley(w, h, 0)
+        val fg = foreground(IntArray(w * h) { (a[it] * 255).toInt() * 0x10101 }, w, h)!!
+        val wrong = fg.indices.count { fg[it] != rock[it] }
+        assertTrue("falsch: $wrong", wrong < w * h * .012f)
+        val i = ((h * .55f + w * .275f * .9f) * .97f).toInt() * w + (w * .575f).toInt()
+        assertFalse("Dunst im Tal", fg[i])
+    }
+    @Test fun scheinWandertMit() {
+        fun pic(up: Int): Sight { val (a, rock) = valley(256, 568, up); return sight(a).let { Sight(it.w, it.h, it.small, it.bw, it.bh, it.big, FloatArray(a.size) { i -> if (rock[i]) 1f else 0f }) } }
+        val f = compare(pic(0), pic(45))!!
+        assertTrue(f.byFront && !f.mixed)
+        val g = f.glow!!
+        assertTrue("Tal ${g[340 * 256 + 147]} oben ${g[60 * 256 + 147]}", g[340 * 256 + 147] > .8f && g[60 * 256 + 147] < .1f)
+        val i = (28 * (Flow.COLS + 1) + 6) * 2 + 1
+        assertEquals(-45f / 568, f.go[i], .012f)
+    }
     @Test fun leereSeiten() {
         val a = Item(1, Kind.APP, 0, 0, 0); val b = Item(2, Kind.APP, 2, 0, 0)
         assertEquals(listOf(0, 1, 2), listOf(a, b).used(setOf(1)))

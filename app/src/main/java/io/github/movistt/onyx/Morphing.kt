@@ -18,9 +18,10 @@ import kotlin.math.sqrt
  * [COLS] mal [ROWS] Feldern mit x und y je Ecke, als Anteil von Breite und Höhe. go führt vom linken zum rechten Bild, back zurück.
  * layer enthält je Bild das Objekt, das sich bewegt. Alles andere bleibt dann stehen und blendet nur über. Ohne layer wandert das ganze Bild.
  * byFront heißt: Das Objekt ist das Motiv, hinter dem die Glas-Uhr steht. mixed heißt: Die Hintergründe sind verschieden.
+ * glow sagt, wo sich der weiche Schein hinter dem Objekt mit ihm bewegt. Feine Punkte wie Sterne bleiben auch dort stehen.
  */
-class Flow(val go: FloatArray, val back: FloatArray, val layer: Pair<Layer, Layer>? = null, val byFront: Boolean = false, val mixed: Boolean = false) {
-    /** Die Schablonen als Bilder und, bei mixed, die Hintergründe ohne das Objekt. */
+class Flow(val go: FloatArray, val back: FloatArray, val layer: Pair<Layer, Layer>? = null, val byFront: Boolean = false, val mixed: Boolean = false, val glow: FloatArray? = null) {
+    /** Die Schablonen als Bilder und die weichen Hintergründe ohne das Objekt. */
     var stencils: Pair<Bitmap, Bitmap>? = null
     var plates: Pair<Bitmap, Bitmap>? = null
     companion object { const val COLS = 20; const val ROWS = 44 } }
@@ -152,9 +153,11 @@ private fun net(ux: FloatArray, uy: FloatArray, w: Int, h: Int): FloatArray {
     }
     return g
 }
-private fun wholeFlow(ux: FloatArray, uy: FloatArray, w: Int, h: Int, layer: Pair<Layer, Layer>? = null, mixed: Boolean = false): Flow {
+private fun wholeFlow(ux: FloatArray, uy: FloatArray, w: Int, h: Int, layer: Pair<Layer, Layer>? = null, mixed: Boolean = false, glow: ((FloatArray, FloatArray) -> FloatArray)? = null): Flow {
     val (bx, by) = inverse(ux, uy, w, h)
-    return Flow(net(ux, uy, w, h), net(bx, by, w, h), layer, layer != null, mixed)
+    val go = net(ux, uy, w, h)
+    val back = net(bx, by, w, h)
+    return Flow(go, back, layer, layer != null, mixed, glow?.invoke(go, back))
 }
 
 // ---------- Einzelne Objekte
@@ -520,8 +523,38 @@ private fun found(raw: Sight, b: Sight, l: List<Seen>): Piece? {
     return part(a, m, ma, landed(ma, m, w, h))
 }
 
+/** Der weiche Hintergrund ohne das Objekt und ohne feine Punkte: sein Leuchten, sein Dunst, sein Verlauf. */
+fun haze(v: FloatArray, l: Layer) = soft(soft(fill(v, grow(l.hole, l.w, l.h, 2), l.w, l.h), l.w, l.h, 5), l.w, l.h, 5)
+
+/**
+ * Wo sich der Schein der beiden Himmel unterscheidet und besser passt, wenn er mit dem Objekt wandert, gehört er dazu.
+ * Wo er gleich ist, wie bei der Milchstraße, bleibt alles stehen. go und back sind die Wege des Objekts als Gitter.
+ */
+private fun glow(a: Sight, b: Sight, la: Layer, lb: Layer, go: FloatArray, back: FloatArray): FloatArray {
+    val w = a.bw
+    val h = a.bh
+    val p = haze(a.big, la)
+    val q = haze(b.big, lb)
+    val still = soft(FloatArray(p.size) { abs(p[it] - q[it]) }, w, h, 6)
+    fun with(p: FloatArray, q: FloatArray, g: FloatArray): FloatArray {
+        val gx = FloatArray(g.size / 2) { g[it * 2] * w }
+        val gy = FloatArray(g.size / 2) { g[it * 2 + 1] * h }
+        val c = Flow.COLS + 1
+        val moved = soft(FloatArray(p.size) {
+            val x = it % w; val y = it / w
+            val u = x * (c - 1f) / (w - 1); val v = y * Flow.ROWS / (h - 1f)
+            val tx = x + at(gx, c, Flow.ROWS + 1, u, v); val ty = y + at(gy, c, Flow.ROWS + 1, u, v)
+            if (tx < 0 || ty < 0 || tx > w - 1 || ty > h - 1) 1f else abs(p[it] - at(q, w, h, tx, ty))
+        }, w, h, 6)
+        return FloatArray(p.size) { if (moved[it] < still[it] * .7f) ((abs(p[it] - q[it]) - .01f) / .02f).coerceIn(0f, 1f) else 0f }
+    }
+    val one = with(p, q, go)
+    val two = with(q, p, back)
+    return soft(soft(grow(FloatArray(p.size) { max(one[it], two[it]) }, w, h, 8), w, h, 8), w, h, 8)
+}
+
 /** Mehrere Objekte in einem Weg. In der Nähe eines Objekts gilt seiner. */
-private fun together(parts: List<Piece>, a: Sight, mixed: Boolean): Flow {
+private fun together(parts: List<Piece>, a: Sight, b: Sight, mixed: Boolean): Flow {
     val w = a.w
     val h = a.h
     fun mix(mask: (Piece) -> FloatArray, way: (Piece) -> FloatArray): FloatArray {
@@ -530,7 +563,11 @@ private fun together(parts: List<Piece>, a: Sight, mixed: Boolean): Flow {
         return FloatArray(w * h) { i -> var s = 0f; var n = 0f; for ((j, p) in parts.withIndex()) { s += way(p)[i] * near[j][i]; n += near[j][i] }; s / n }
     }
     fun all(mask: (Piece) -> FloatArray) = layer(soft(FloatArray(a.bw * a.bh) { i -> parts.maxOf { mask(it)[i] } }, a.bw, a.bh, 1), a.bw, a.bh).also { if (parts.none { p -> p.grows }) it.shape.framed(a.bw, a.bh) }
-    return Flow(net(mix({ it.a }) { it.x }, mix({ it.a }) { it.y }, w, h), net(mix({ it.b }) { it.bx }, mix({ it.b }) { it.by }, w, h), all { it.a } to all { it.b }, mixed = mixed)
+    val la = all { it.a }
+    val lb = all { it.b }
+    val go = net(mix({ it.a }) { it.x }, mix({ it.a }) { it.y }, w, h)
+    val back = net(mix({ it.b }) { it.bx }, mix({ it.b }) { it.by }, w, h)
+    return Flow(go, back, la to lb, mixed = mixed, glow = if (mixed) null else glow(a, b, la, lb, go, back))
 }
 
 /**
@@ -543,8 +580,8 @@ fun compare(a: Sight, b: Sight, kin: Boolean = false): Flow? {
     val h = a.h
     val m = match(a.small, b.small, w, h)
     val whole = m.takeIf { if (kin) it.like > .38f else it.like > ALIKE && it.rough > ALIKE * .7f }
-    // Dasselbe Bild in einem anderen Ausschnitt
-    if (m.like > .93f && FloatArray(w * h) { abs(m.x[it]) + abs(m.y[it]) }.also { it.sort() }[w * h / 2] > 1f) return wholeFlow(m.x, m.y, w, h)
+    // Dasselbe Bild in einem anderen Ausschnitt. Haben beide ein Motiv, entscheidet sich weiter unten, ob der Himmel stehen bleibt
+    if ((a.front == null || b.front == null) && m.like > .93f && FloatArray(w * h) { abs(m.x[it]) + abs(m.y[it]) }.also { it.sort() }[w * h / 2] > 1f) return wholeFlow(m.x, m.y, w, h)
     val p = shapes(a.small, w, h)
     val q = shapes(b.small, w, h)
     if (a.front != null && b.front != null) {
@@ -557,9 +594,10 @@ fun compare(a: Sight, b: Sight, kin: Boolean = false): Flow? {
             val lb = layer(b.front, b.bw, b.bh)
             if (calmBehind(a, b, whole, FloatArray(la.hole.size) { max(la.hole[it], lb.hole[it]) })) {
                 // Ist auch der Himmel ein anderer, darf er am Rand des Motivs nicht durchscheinen
-                var far = 0f; var n = 0
-                for (i in a.big.indices) if (la.hole[i] < .02f && lb.hole[i] < .02f) { far += abs(a.big[i] - b.big[i]); n++ }
-                return wholeFlow(way.first, way.second, w, h, la to lb, n == 0 || far / n > .02f)
+                var far = 0; var n = 0
+                for (i in a.big.indices) if (la.hole[i] < .02f && lb.hole[i] < .02f) { if (abs(a.big[i] - b.big[i]) > .03f) far++; n++ }
+                val mixed = n == 0 || far > n * .5f
+                return wholeFlow(way.first, way.second, w, h, la to lb, mixed, if (mixed) null else ({ go, back -> glow(a, b, la, lb, go, back) }))
             }
         }
     }
@@ -582,7 +620,7 @@ fun compare(a: Sight, b: Sight, kin: Boolean = false): Flow? {
         val o = found(a, b, l) ?: continue
         if (parts.none { t -> o.a.indices.count { o.a[it] > .5f && t.a[it] > .5f } > o.a.sum() * .3f }) { parts += o; mixed = true }
     }
-    if (parts.isNotEmpty()) return together(parts, a, mixed)
+    if (parts.isNotEmpty()) return together(parts, a, b, mixed)
     return whole?.let { wholeFlow(it.x, it.y, w, h) }
 }
 
@@ -602,16 +640,15 @@ fun lookOf(x: Wall): Sight {
 }
 fun flowOf(a: Wall, b: Wall, kin: Boolean): Flow? = compare(lookOf(a), lookOf(b), kin)?.also { f ->
     val (la, lb) = f.layer ?: return@also
-    fun stencil(l: Layer) = Bitmap.createBitmap(IntArray(l.w * l.h) { 0xFF000000.toInt() or ((l.shape[it].coerceIn(0f, 1f) * 255).roundToInt() shl 16) or ((l.hole[it].coerceIn(0f, 1f) * 255).roundToInt() shl 8) }, l.w, l.h, Bitmap.Config.ARGB_8888)
+    fun stencil(l: Layer) = Bitmap.createBitmap(IntArray(l.w * l.h) { 0xFF000000.toInt() or ((l.shape[it].coerceIn(0f, 1f) * 255).roundToInt() shl 16) or ((l.hole[it].coerceIn(0f, 1f) * 255).roundToInt() shl 8) or ((f.glow?.get(it) ?: 0f).coerceIn(0f, 1f) * 255).roundToInt() }, l.w, l.h, Bitmap.Config.ARGB_8888)
     f.stencils = stencil(la) to stencil(lb)
-    if (f.mixed) f.plates = plate(a, la) to plate(b, lb)
+    f.plates = plate(a, la) to plate(b, lb)
 }
 
-/** Der Hintergrund eines Bildes ohne das Objekt: Die Lücke füllt sich weich mit den Farben von ihrem Rand. */
+/** Dasselbe in Farbe. Die Lücke des Objekts füllt sich dabei mit den Farben von ihrem Rand. */
 private fun plate(x: Wall, l: Layer): Bitmap {
     val px = IntArray(l.w * l.h).also { Bitmap.createScaledBitmap(x.sharp.asAndroidBitmap(), l.w, l.h, true).getPixels(it, 0, l.w, 0, 0, l.w, l.h) }
-    val rim = grow(l.hole, l.w, l.h, 2)
-    val c = listOf(16, 8, 0).map { s -> fill(FloatArray(px.size) { (px[it] shr s and 255).toFloat() }, rim, l.w, l.h) }
+    val c = listOf(16, 8, 0).map { s -> haze(FloatArray(px.size) { (px[it] shr s and 255).toFloat() }, l) }
     return Bitmap.createBitmap(IntArray(px.size) { 0xFF000000.toInt() or (c[0][it].roundToInt().coerceIn(0, 255) shl 16) or (c[1][it].roundToInt().coerceIn(0, 255) shl 8) or c[2][it].roundToInt().coerceIn(0, 255) }, l.w, l.h, Bitmap.Config.ARGB_8888)
 }
 

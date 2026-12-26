@@ -22,15 +22,19 @@ class Wall(val sharp: ImageBitmap, val blur: Bitmap, val w: Int, val h: Int, mas
     private val cover = mask?.let { f -> val s = Bitmap.createScaledBitmap(f, cw, ch, true); IntArray(cw * ch).also { s.getPixels(it, 0, cw, 0, 0, cw, ch) } }
 
     /** Steht das Motiv sinnvoll vor einer Uhr in diesem Feld? */
-    fun covers(l: Float, t: Float, r: Float, b: Float): Boolean {
-        val c = cover ?: return false
+    fun covers(l: Float, t: Float, r: Float, b: Float) = share(l, t, r, b)?.let { (all, top) -> clockFits(all, top, own) } ?: false
+    /** Berührt das Motiv dieses Feld höchstens ein wenig? */
+    fun misses(l: Float, t: Float, r: Float, b: Float) = share(l, t, r, b)?.let { (all, _) -> all < .06f } ?: false
+    /** Wie viel das Motiv vom Feld und von dessen oberem Teil verdeckt. */
+    private fun share(l: Float, t: Float, r: Float, b: Float): Pair<Float, Float>? {
+        val c = cover ?: return null
         var all = 0; var hit = 0; var up = 0; var upHit = 0
         for (y in (t / h * ch).toInt().coerceAtLeast(0) until (b / h * ch).toInt().coerceAtMost(ch)) for (x in (l / w * cw).toInt().coerceAtLeast(0) until (r / w * cw).toInt().coerceAtMost(cw)) {
             val on = c[y * cw + x] ushr 24 > 127
             all++; if (on) hit++
             if (y < (t + (b - t) * .45f) / h * ch) { up++; if (on) upHit++ }
         }
-        return all > 0 && up > 0 && clockFits(hit / all.toFloat(), upHit / up.toFloat(), own)
+        return if (all > 0 && up > 0) hit / all.toFloat() to upHit / up.toFloat() else null
     }
 }
 
@@ -78,7 +82,7 @@ object Walls {
     private fun save(b: Bitmap, f: File, type: Bitmap.CompressFormat) { if (runCatching { f.outputStream().use { b.compress(type, 95, it) } }.getOrDefault(false) != true) f.delete() }
 
     private fun photo(ctx: Context, name: String) = if (name.startsWith("Foto")) photoFile(ctx, name) else null
-    private fun maskFile(ctx: Context, key: String, w: Int, h: Int) = File(ctx.cacheDir, "front9_${key}_${w}x$h.png")
+    private fun maskFile(ctx: Context, key: String, w: Int, h: Int) = File(ctx.cacheDir, "front10_${key}_${w}x$h.png")
 
     /** Sucht das Motiv eines Fotos. Das dauert, deshalb erst, wenn das Foto schon zu sehen ist. */
     fun withMask(ctx: Context, name: String, wall: Wall): Wall {

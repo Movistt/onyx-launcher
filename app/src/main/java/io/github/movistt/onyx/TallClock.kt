@@ -54,6 +54,7 @@ fun ClockLook.digit(w: Float) = w * size * .201f
 /** Unterkante der Ziffern. */
 fun ClockLook.low(w: Float, h: Float) = top(w) + digit(w) * fit(w, h)
 /** Verdeckt das Motiv des Hintergrunds einen Teil dieser Uhr? spot ist ihr Platz auf dem Bildschirm. */
+fun ClockLook.misses(wall: Wall, spot: Offset, w: Float, h: Float): Boolean { val side = w * (1 - size) / 2; return wall.misses(spot.x + side, spot.y + top(w), spot.x + w - side, spot.y + low(w, h)) }
 fun ClockLook.behind(wall: Wall, spot: Offset, w: Float, h: Float): Boolean { val side = w * (1 - size) / 2; return wall.front != null && wall.covers(spot.x + side, spot.y + top(w), spot.x + w - side, spot.y + low(w, h)) }
 /** Höhe einer Ziffer im Verhältnis zu ihrer Breite, so wie sie in dieses Feld passt. */
 fun ClockLook.fit(w: Float, h: Float) = min((h - top(w)) / digit(w), if (high > 0) high else 3.65f)
@@ -103,9 +104,10 @@ private fun digit(p: Path, ch: Char, l: Float, t: Float, r: Float, b: Float) {
 
 /**
  * Die fertig gerechnete Uhr. x und y sind ihr Versatz zum Widget, cut ist dieselbe Uhr mit dem Motiv davor.
+ * loose heißt: Das Motiv reicht hier nicht bis an die Uhr. Wandert es beim Wischen, kann es sie unterwegs trotzdem verdecken.
  * lens zeichnet sie in Bewegung, ab Android 13. Gibt es lens und cut, wird glass nie gebraucht und fehlt.
  */
-class ClockPic(val glass: Bitmap?, val cut: Bitmap?, val x: Float, val y: Float, val lens: ClockLens?)
+class ClockPic(val glass: Bitmap?, val cut: Bitmap?, val x: Float, val y: Float, val lens: ClockLens?, val loose: Boolean = false)
 
 /**
  * Rechnet die Glas-Uhr einmal Bildpunkt für Bildpunkt aus. Weil der Abstand zur Mittellinie genau bekannt ist, sind Rand und
@@ -249,7 +251,7 @@ fun bakeClock(time: String, wall: Wall?, spot: Offset, w: Float, h: Float, dp: F
     } else null
 
     // ---------- Dasselbe mit dem Motiv davor. Dessen Schablone ist klein, deshalb wird ihre Kante hier glatt nachgezogen
-    val front = wall?.front?.takeIf { depth && look.behind(wall, spot, w, h) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat(), lens)
+    val front = wall?.front?.takeIf { depth && look.behind(wall, spot, w, h) } ?: return ClockPic(pic, null, ox.toFloat(), oy.toFloat(), lens, depth && wall != null && look.misses(wall, spot, w, h))
     val mask = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
     Canvas(mask).drawBitmap(front, Matrix().apply { setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat()); postTranslate(-spot.x - ox, -spot.y - oy) }, Paint(Paint.FILTER_BITMAP_FLAG).apply { color = 0xFF000000.toInt() })
     val px = IntArray(bw * bh).also { mask.getPixels(it, 0, bw, 0, 0, bw, bh) }
@@ -323,10 +325,12 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
             val n = next?.invoke()
             val still = o == null || abs(o.x - spot.x) < .5f && abs(o.y - spot.y) < .5f && z >= 1f && n == null && g == ONE
             fun glass() { if (p.glass != null && (still || p.lens == null)) c.drawBitmap(p.glass, p.x, p.y, null) else if (android.os.Build.VERSION.SDK_INT >= 33) p.lens?.draw(c, o ?: spot, n, g) }
-            if (p.cut == null || o == null || front == null) glass()
-            else if (still) c.drawBitmap(p.cut, p.x, p.y, null)
+            val passing = p.cut == null && p.loose && n?.warp?.flow?.byFront == true
+            val size = p.cut ?: p.glass.takeIf { passing }
+            if (size == null || o == null || front == null) glass()
+            else if (still && p.cut != null) c.drawBitmap(p.cut, p.x, p.y, null)
             else {
-                c.saveLayer(p.x, p.y, p.x + p.cut.width, p.y + p.cut.height, null)
+                c.saveLayer(p.x, p.y, p.x + size.width, p.y + size.height, null)
                 glass()
                 m.setScale(wall.w / front.width.toFloat(), wall.h / front.height.toFloat())
                 // Kommt der Start heran, wächst die Uhr um die Bildschirmmitte. Das Motiv steht still, also hier umgekehrt gerechnet
@@ -336,7 +340,7 @@ fun Modifier.liquidClock(time: String, wall: Wall?, spot: Offset, depth: Boolean
                 // Das Motiv bleibt länger stehen als sein Hintergrund, genauso wie Fronts es zeichnet
                 if (n?.warp != null) {
                     // Die Berge wandern gerade, also auch der Ausschnitt, den sie verdecken
-                    cut.alpha = 255
+                    cut.alpha = if (passing) (n.part * 5 * 255).coerceAtMost(255f).roundToInt() else 255
                     m.preScale(front.width / wall.w.toFloat(), front.height / wall.h.toFloat())
                     c.concat(m)
                     if (android.os.Build.VERSION.SDK_INT >= 33) n.warp.cut(c, if (n.right) n.part else 1 - n.part, cut)
