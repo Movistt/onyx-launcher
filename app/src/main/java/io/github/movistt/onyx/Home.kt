@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -111,6 +112,13 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
         target = open
         settling = scope.launch { animate(rise, if (open) 1f else 0f, push, spring(1f, 520f, .002f)) { v, _ -> rise = v.coerceIn(0f, 1f) } }
     }
+    /** Wie nah der Start schon da ist, 0 = noch fern und unsichtbar. Verlässt man eine App, kommt er als Ganzes heran. */
+    var near by mutableFloatStateOf(0f); private set
+    val zoom get() = .92f + .08f * near
+    private var coming: Job? = null
+    /** Der Start ist verdeckt und wartet auf come(). */
+    fun hide() { coming?.cancel(); near = 0f; scope.launch(start = CoroutineStart.UNDISPATCHED) { fog.snapTo(0f) } }
+    fun come() { if (near < 1f && coming?.isActive != true && store.wall != null) coming = scope.launch { animate(near, 1f, 0f, tween(340, easing = CubicBezierEasing(.2f, 0f, 0f, 1f))) { v, _ -> near = v } } }
     val page get() = pager.currentPage.coerceIn(0, store.pages - 1)
 
     fun buzz(kind: Int = HapticFeedbackConstants.LONG_PRESS) { view.performHapticFeedback(kind) }
@@ -135,23 +143,13 @@ class Ui(val store: Store, val act: MainActivity, val scope: CoroutineScope, val
 /** So weit muss der Finger das App-Menü ziehen, bis es ganz offen ist. */
 val RISE = 230.dp
 
-private val RAIN = CubicBezierEasing(.25f, 1.25f, .45f, 1f)
-private const val INTRO = 1150f
-
 @Composable
 fun HomeScreen(ui: Ui) {
     val store = ui.store
     val density = LocalDensity.current
     ui.pager = rememberPagerState(store.lastPage.coerceIn(0, store.pages - 1)) { store.pages + if (ui.drag != null) 1 else 0 }
     val pager = ui.pager
-    val intro = remember { Animatable(0f) }
-
-    LaunchedEffect(store.introTick, store.wall != null) {
-        if (store.wall == null) return@LaunchedEffect
-        intro.snapTo(0f)
-        store.armed = false
-        intro.animateTo(INTRO, tween(INTRO.toInt(), easing = LinearEasing))
-    }
+    LaunchedEffect(store.wall != null) { ui.come() }
     LaunchedEffect(Unit) { snapshotFlow { pager.settledPage }.collect { store.keepPage(it) } }
     // Wird der Bildschirm neu aufgebaut, darf ein früherer Druck auf „Home“ nicht noch einmal zählen
     val before = remember { store.homeTick }
@@ -169,7 +167,8 @@ fun HomeScreen(ui: Ui) {
         val bottom = WindowInsets.navigationBars.getBottom(density).toFloat()
         val geo = remember(W, H, top, bottom, store.showNames) { Geo(W, H, top, bottom, density.density, store.showNames) }
         SideEffect { ui.geo = geo }
-        LaunchedEffect(W, H) { store.screen(W.toInt(), H.toInt()) }
+        // Aus einer App im Querformat meldet Android kurz die falsche Größe. Nur was bleibt, zählt
+        LaunchedEffect(W, H) { if (store.wall != null) delay(400); store.screen(W.toInt(), H.toInt()) }
         // Als Zustand weitergereicht und erst beim Zeichnen gelesen, sonst baut sich der Start in jedem Bild der Animation neu auf
         val blur = remember { Animatable(0f) }
         LaunchedEffect(Unit) { snapshotFlow { ui.over.let { it != null && it !is Over.Resize && it !is Over.Tune && it != Over.Search } }.collectLatest { blur.animateTo(if (it) 1f else 0f, tween(260)) } }
@@ -181,12 +180,6 @@ fun HomeScreen(ui: Ui) {
             store.wallAt(i.page)?.takeIf { look.behind(it, r.topLeft, r.width, r.height) }?.let { i.page to Front(it, r.top + look.low(r.width, r.height), geo.dockY) } }.toMap() } }
         val px = { v: Float -> with(density) { v.toDp() } }
 
-        fun rain(row: Int, col: Int): Pair<Float, Float> {
-            if (store.armed) return -H to 0f
-            val t = ((intro.value - (ROWS - row) * 55f - col * 30f) / 680f).coerceIn(0f, 1f)
-            val e = 1 - RAIN.transform(t)
-            return -e * (geo.gridTop + (row + 1) * geo.ch + 60 * geo.dp) to e * (if ((row + col) % 2 == 0) 9f else -9f)
-        }
         val pos = { pager.currentPage + pager.currentPageOffsetFraction }
         val show = dockShow(ui, pos)
         // Die Symbole folgen der Leiste nacheinander, beim Zurückkommen in umgekehrter Reihenfolge
@@ -217,7 +210,7 @@ fun HomeScreen(ui: Ui) {
                 if (up > 0f) (if (far > .5f) b ?: a else a)?.let { w -> soft.alpha = (up * 255).roundToInt(); drawContext.canvas.nativeCanvas.drawBitmap(w.blur, null, android.graphics.Rect(0, 0, full.width, full.height), soft) }
             }
             // Erst geht der Start, dann kommt das Menü, damit nie beides übereinander steht
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1 - ui.fog.value) * (1 - ui.rise / .4f).coerceAtLeast(0f); if (ui.rise > 0f) compositingStrategy = CompositingStrategy.Offscreen }) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = ui.near * (1 - ui.fog.value) * (1 - ui.rise / .4f).coerceAtLeast(0f); scaleX = ui.zoom; scaleY = ui.zoom; if (ui.rise > 0f || ui.near < 1f) compositingStrategy = CompositingStrategy.Offscreen }) {
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = !lock) { p ->
                     Box(Modifier.fillMaxSize().afterHold(ui)) {
                         store.items.filter { it.page == p }.forEach { i ->
@@ -226,19 +219,18 @@ fun HomeScreen(ui: Ui) {
                                 // „Welle“: untere Reihen folgen beim Wischen später
                                 val wave = { (p - pos()).coerceIn(-1f, 1f) * (i.r + 1) * W * .12f }
                                 ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
-                                    val (y, rot) = rain(i.r + i.h - 1, i.c)
-                                    translationX = wave(); translationY = y; rotationZ = rot
+                                    translationX = wave()
                                     alpha = if (ui.drag?.item?.id == i.id) 0f else 1f
                                 }, {
                                     // Beim Wischen blendet der Hintergrund über, das Glas muss dasselbe zeigen
                                     val far = pos() - p
                                     store.wallAt(if (far < 0) p - 1 else p + 1)?.takeIf { abs(far) > .001f && it !== store.wallAt(p) }?.let { Next(it, abs(far).coerceAtMost(1f)) }
-                                }) { Offset(r.left + (p - pos()) * W + wave(), r.top + if (i.key == Own.TALL.name) rain(i.r + i.h - 1, i.c).first else 0f) }
+                                }) { Offset(r.left + (p - pos()) * W + wave(), r.top) }
                             }
                         }
                     }
                 }
-                if (store.hint && store.wall != null && store.items.none { it.page >= 0 && (it.kind == Kind.APP || it.kind == Kind.FOLDER) }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (intro.value / INTRO).coerceIn(0f, 1f) * (1 - pos()).coerceIn(0f, 1f) })
+                if (store.hint && store.wall != null && store.items.none { it.page >= 0 && (it.kind == Kind.APP || it.kind == Kind.FOLDER) }) Hint(ui, Modifier.offset { IntOffset(0, (geo.y(4) - 22 * geo.dp).roundToInt()) }.graphicsLayer { translationX = -pos() * W; alpha = (1 - pos()).coerceIn(0f, 1f) })
 
                 // Dock: vier Icons auf einer Glasfläche
                 DockGlass(ui, geo, pos) { sunk(.36f) }
@@ -246,9 +238,8 @@ fun HomeScreen(ui: Ui) {
                     key(i.id) {
                         val r = geo.rect(i)
                         ItemView(ui, geo, i, Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }.graphicsLayer {
-                            val (y, rot) = rain(ROWS, i.c)
                             val low = sunk(i.c * .1f)
-                            translationY = y + low * depth; rotationZ = rot; alpha = if (ui.drag?.item?.id == i.id) 0f else 1 - low
+                            translationY = low * depth; alpha = if (ui.drag?.item?.id == i.id) 0f else 1 - low
                         }, at = null)
                     }
                 }
@@ -313,7 +304,7 @@ fun ItemView(ui: Ui, geo: Geo, i: Item, modifier: Modifier, next: (() -> Next?)?
         val look = remember(i.glyph) { ClockLook.of(i.glyph) }
         val b = 1 - store.clear
         Box(modifier.semantics { contentDescription = "Widget ${type.label}"; onClick { ui.tap(i, geo); true }; onLongClick { ui.over = Over.Menu(i, null, r); true } }
-            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next) else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, at))) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
+            .size(w, h).then(if (type == Own.TALL) Modifier.liquidClock(store.now.de("HH:mm"), store.wallAt(i.page), Offset(r.left, r.top), store.depth, at, look, next) { ui.zoom } else if (type.bare) Modifier else Modifier.glass(roundPath(with(d) { radius.toPx() }), glassTop(b), glassLow(b), store.wallAt(i.page), with(d) { radius.toPx() }, next, at))) { OwnWidget(store, type, w, h, radius, i.name, look) { ui.over = Over.Access } }
     } else if (i.kind == Kind.SHORT) {
         val from = store.app(i.key)?.let { store.nameOf(it) }
         val img by produceState<ImageBitmap?>(null, i.id, i.name) { value = talkGlyph(i.name)?.let { glyphLogo(it) } ?: withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(store.shortFile(i).path)?.asImageBitmap() } ?: glyphLogo("arrow-right") }

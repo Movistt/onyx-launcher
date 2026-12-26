@@ -52,17 +52,17 @@ class MainActivity : ComponentActivity() {
     }
     fun askCalendar() = calendar.launch(android.Manifest.permission.READ_CALENDAR)
 
+    /** Entsperrt: Erst jetzt ist der Start zu sehen. */
     private val screen = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_SCREEN_OFF) store.armed = true else rain() }
+        override fun onReceive(c: Context, i: Intent) { if (isVisible) ui?.come() }
     }
-    private fun rain() { if (store.armed && isVisible && !getSystemService(KeyguardManager::class.java).isKeyguardLocked) store.introTick++ }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         window.isNavigationBarContrastEnforced = false
         b?.let { photoFor = it.getLong("photoFor", -1); photoPage = it.getInt("photoPage", -1); pending = it.getInt("pending"); pendingPage = it.getInt("page") }
-        registerReceiver(screen, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) })
+        registerReceiver(screen, IntentFilter(Intent.ACTION_USER_PRESENT))
         setContent {
             val scope = rememberCoroutineScope()
             val view = LocalView.current
@@ -70,9 +70,10 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onSaveInstanceState(o: Bundle) { super.onSaveInstanceState(o); o.putLong("photoFor", photoFor); o.putInt("photoPage", photoPage); o.putInt("pending", pending); o.putInt("page", pendingPage) }
-    override fun onStart() { super.onStart(); isVisible = true; store.start(); ui?.clearFog() }
-    override fun onResume() { super.onResume(); away = false; rain() }
-    override fun onStop() { super.onStop(); isVisible = false; away = true; store.stop() }
+    override fun onStart() { super.onStart(); isVisible = true; store.start() }
+    override fun onResume() { super.onResume(); away = false; if (!getSystemService(KeyguardManager::class.java).isKeyguardLocked) ui?.come() }
+    override fun onWindowFocusChanged(on: Boolean) { super.onWindowFocusChanged(on); if (on) ui?.come() }
+    override fun onStop() { super.onStop(); isVisible = false; away = true; ui?.hide(); store.stop() }
     override fun onDestroy() { unregisterReceiver(screen); super.onDestroy() }
     /**
      * Auch wer aus einer App nach Hause wischt, löst das hier aus. Dann bleibt die Seite, auf der man war. Nur wer schon auf dem Start ist,

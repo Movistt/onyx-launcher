@@ -112,9 +112,6 @@ class Store(val ctx: Context) {
 
     /** Zählt hoch, wenn die Home-Taste gedrückt wird. */
     var homeTick by mutableIntStateOf(0)
-    var introTick by mutableIntStateOf(0)
-    /** Bildschirm war aus: Icons warten oben auf ihre Animation. */
-    var armed by mutableStateOf(false)
 
     private val icons = ConcurrentHashMap<String, ImageBitmap>()
     private var player: MediaController? = null
@@ -372,7 +369,7 @@ class Store(val ctx: Context) {
 
     private var size = 0 to 0
     private var wallJob: Job? = null
-    fun screen(w: Int, h: Int) { if (w > 0 && h > 0 && size != w to h) { size = w to h; walls = null; loadWall() } }
+    fun screen(w: Int, h: Int) { if (w > 0 && h > 0 && size != w to h) { size = w to h; loadWall() } }
     fun changeDepth(v: Boolean) { depth = v; prefs.edit().putBoolean("depth", v).apply() }
     /** page = null gilt für alle Seiten. */
     fun changeWall(n: String, page: Int? = null) {
@@ -399,7 +396,8 @@ class Store(val ctx: Context) {
         if (w == 0) return
         val base = wallName
         val own = pageWalls
-        val have = walls?.img.orEmpty()
+        // In anderer Größe wird neu geladen, bis dahin bleiben die alten Bilder stehen
+        val have = walls?.img.orEmpty().filterValues { it.w == w && it.h == h }
         wallJob?.cancel()
         wallJob = scope.launch {
             val names = (listOf(own[0] ?: base) + own.values + base).distinct()
