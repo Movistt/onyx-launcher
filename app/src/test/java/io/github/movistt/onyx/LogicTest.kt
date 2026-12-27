@@ -260,6 +260,20 @@ class LogicTest {
         // Unsichtbare (hier B und D) behalten beim Umsortieren ihren Platz
         assertEquals(listOf("E", "B", "A", "D", "C"), arrange(listOf("A", "B", "C", "D", "E"), listOf("E", "A", "C")))
     }
+    @Test fun symbolNachUpdate() {
+        val s = Stock<String>()
+        assertEquals("alt", s.get("app", "1") { "alt" to true })
+        assertEquals("alt", s.get("app", "1") { error("schon geladen") })
+        // Mitten im Update gibt es nur das Ersatzsymbol: das alte bleibt stehen, und gemerkt wird nichts
+        assertEquals("alt", s.get("app", "2") { "Android" to false })
+        assertFalse(s.fresh("app", "2"))
+        assertEquals("neu", s.get("app", "2") { "neu" to true })
+        assertTrue(s.fresh("app", "2"))
+        assertEquals("neu", s.last("app"))
+        // Eine App ganz ohne eigenes Symbol zeigt das von Android
+        assertEquals("Android", s.get("ohne", "1") { "Android" to false })
+        assertNull(s.last("ohne"))
+    }
     @Test fun uhrAnpassen() {
         val l = ClockLook(.8f, 3.2f, .1f)
         assertEquals(l, ClockLook.of(l.toString()))

@@ -33,7 +33,6 @@ import java.net.URLEncoder
 import java.text.Collator
 import java.util.Calendar
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 class OnyxApp : Application() {
@@ -44,6 +43,8 @@ class OnyxApp : Application() {
 class MusicAccess : NotificationListenerService()
 
 class AppInfo(val key: String, val pkg: String, val label: String, val info: LauncherActivityInfo) {
+    /** Bei jedem Update zieht die App in einen neuen Ordner um. Daran erkennt Onyx, dass ihr Symbol neu geladen werden muss. */
+    val stamp: String = runCatching { info.applicationInfo.sourceDir }.getOrNull().orEmpty()
     val area by lazy { areaOf(pkg, runCatching { info.applicationInfo.category }.getOrDefault(-1)) }
 }
 class Weather(val temp: Int, val code: Int, val day: Boolean, val max: Int, val min: Int, val at: Long)
@@ -181,7 +182,7 @@ class Store(val ctx: Context) {
     /** Zählt hoch, wenn die Home-Taste gedrückt wird. */
     var homeTick by mutableIntStateOf(0)
 
-    private val icons = ConcurrentHashMap<String, ImageBitmap>()
+    private val icons = Stock<ImageBitmap>()
     private var player: MediaController? = null
     private var weatherJob: Job? = null
 
@@ -196,7 +197,7 @@ class Store(val ctx: Context) {
         launcher.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) { if (u == Process.myUserHandle()) dropPackage(p); refreshApps() }
             override fun onPackageAdded(p: String, u: UserHandle) = refreshApps()
-            override fun onPackageChanged(p: String, u: UserHandle) { icons.clear(); iconTick++; refreshApps() }
+            override fun onPackageChanged(p: String, u: UserHandle) = refreshApps()
             override fun onPackagesAvailable(p: Array<out String>, u: UserHandle, r: Boolean) = refreshApps()
             override fun onPackagesUnavailable(p: Array<out String>, u: UserHandle, r: Boolean) = refreshApps()
         }, Handler(Looper.getMainLooper()))
@@ -236,8 +237,14 @@ class Store(val ctx: Context) {
     fun nameOf(a: AppInfo) = names[a.key] ?: if (a.label.equals("whatsapp", true)) "WhatsApp" else a.label
     fun glyphOf(a: AppInfo): String? = glyphs[a.key]?.takeIf { it.isNotEmpty() && it[0] != '@' }
     private fun lookOf(a: AppInfo) = when (glyphs[a.key]) { "@line" -> Look.LINE; "@gray" -> Look.GRAY; else -> Look.AUTO }
-    fun cachedIcon(a: AppInfo) = icons[a.key]
-    fun loadIcon(a: AppInfo): ImageBitmap = icons.getOrPut(a.key) { appLogo(a.info.getIcon(640), a.pkg, a.label, lookOf(a)).asImageBitmap() }
+    /** Das zuletzt geladene Symbol, während eines Updates noch das alte. */
+    fun cachedIcon(a: AppInfo) = icons.last(a.key)
+    fun iconReady(a: AppInfo) = icons.fresh(a.key, a.stamp)
+    /** Solange eine App gerade aktualisiert wird, kennt Android nur sein eigenes Ersatzsymbol. Das merkt sich Onyx nicht. */
+    fun loadIcon(a: AppInfo): ImageBitmap = icons.get(a.key, a.stamp) {
+        val d = runCatching { a.info.getIcon(640) }.getOrNull() ?: ctx.packageManager.defaultActivityIcon
+        appLogo(d, a.pkg, a.label, lookOf(a)).asImageBitmap() to !ctx.packageManager.isDefaultApplicationIcon(d)
+    }
 
     /** Erster Start: Uhr, Kalender und ein Dock mit den Standard-Apps des Handys. */
     private fun seed() {

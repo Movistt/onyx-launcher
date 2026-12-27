@@ -4,6 +4,22 @@ import java.text.Normalizer
 import java.text.NumberFormat
 import java.util.Locale
 
+/** Merkt sich zu jedem Schlüssel einen Wert und den Stand, zu dem er gehört. Mit einem neuen Stand wird er neu gemacht. */
+class Stock<T : Any> {
+    private val all = java.util.concurrent.ConcurrentHashMap<String, Pair<String, T>>()
+    fun last(key: String): T? = all[key]?.second
+    fun fresh(key: String, stamp: String) = all[key]?.first == stamp
+    fun remove(key: String) { all.remove(key) }
+    /** [make] sagt dazu, ob der Wert taugt. Taugt er nicht, bleibt der bisherige und beim nächsten Mal wird es neu versucht. */
+    fun get(key: String, stamp: String, make: () -> Pair<T, Boolean>): T {
+        val had = all[key]
+        if (had != null && had.first == stamp) return had.second
+        val (v, ok) = make()
+        if (ok) all[key] = stamp to v
+        return if (ok || had == null) v else had.second
+    }
+}
+
 /** Kleinbuchstaben ohne Akzente, damit „cafe“ auch „Café“ findet. */
 fun norm(s: String): String = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(MARKS, "")
 private val MARKS = Regex("\\p{M}+")

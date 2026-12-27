@@ -141,7 +141,14 @@ fun IconTile(store: Store, app: AppInfo?, glyph: String?, size: Dp, modifier: Mo
     Box(modifier.size(size), Alignment.Center) {
         if (glyph != null || app == null) glyphLogo(glyph?.ifEmpty { null } ?: "folder-open")?.let { Image(it, null, Modifier.requiredSize(size * 1.12f), filterQuality = FilterQuality.High) }
         else {
-            val img by produceState(store.cachedIcon(app), app.key, store.iconTick) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.loadIcon(app) } }
+            val img by produceState(store.cachedIcon(app), app.key, app.stamp, store.iconTick) {
+                // Mitten in einem Update ist das Symbol manchmal noch nicht lesbar, dann etwas später noch einmal
+                for (wait in listOf(0L, 2000L, 6000L)) {
+                    kotlinx.coroutines.delay(wait)
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.loadIcon(app) }
+                    if (store.iconReady(app)) break
+                }
+            }
             img?.let { Image(it, null, Modifier.requiredSize(size * 1.12f), filterQuality = FilterQuality.High) }
         }
     }
