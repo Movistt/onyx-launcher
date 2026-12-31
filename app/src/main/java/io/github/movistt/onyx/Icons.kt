@@ -213,6 +213,14 @@ fun appLogo(d: Drawable, pkg: String, label: String, look: Look): Bitmap {
     return free(d, look == Look.AUTO)
 }
 
+/** Zeigen zwei Symbole dasselbe Bild? Verglichen wird die Mitte, denn der Rand hängt von der Form des Handys ab. */
+fun samePicture(a: Drawable, b: Drawable): Boolean {
+    val n = 96; val m = 48
+    fun mid(d: Drawable) = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888).let { x -> d.setBounds(0, 0, n, n); d.draw(Canvas(x)); IntArray(m * m).also { x.getPixels(it, 0, m, (n - m) / 2, (n - m) / 2, m, m) } }
+    val p = mid(a); val q = mid(b)
+    return p.indices.sumOf { i -> (0..24 step 8).sumOf { abs((p[i] ushr it and 255) - (q[i] ushr it and 255)) } } < m * m * 4 * 6
+}
+
 /** Symbol einer App-Funktion, freigestellt und im selben Silber wie die Logos. */
 fun shortcutLogo(d: Drawable): Bitmap = free(d, true)
 

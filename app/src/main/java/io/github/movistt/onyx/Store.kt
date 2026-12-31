@@ -239,11 +239,23 @@ class Store(val ctx: Context) {
     private fun lookOf(a: AppInfo) = when (glyphs[a.key]) { "@line" -> Look.LINE; "@gray" -> Look.GRAY; else -> Look.AUTO }
     /** Das zuletzt geladene Symbol, während eines Updates noch das alte. */
     fun cachedIcon(a: AppInfo) = icons.last(a.key)
-    fun iconReady(a: AppInfo) = icons.fresh(a.key, a.stamp)
+    /** Dieselbe App nach dem neuesten Stand. Offene Menüs halten manchmal noch den von vor dem Update. */
+    private fun latest(a: AppInfo) = apps.firstOrNull { it.key == a.key } ?: a
+    fun iconReady(a: AppInfo) = latest(a).let { icons.fresh(it.key, it.stamp) }
     /** Solange eine App gerade aktualisiert wird, kennt Android nur sein eigenes Ersatzsymbol. Das merkt sich Onyx nicht. */
-    fun loadIcon(a: AppInfo): ImageBitmap = icons.get(a.key, a.stamp) {
-        val d = runCatching { a.info.getIcon(640) }.getOrNull() ?: ctx.packageManager.defaultActivityIcon
-        appLogo(d, a.pkg, a.label, lookOf(a)).asImageBitmap() to !ctx.packageManager.isDefaultApplicationIcon(d)
+    fun loadIcon(old: AppInfo): ImageBitmap {
+        val a = latest(old)
+        val pm = ctx.packageManager
+        return icons.get(a.key, a.stamp) {
+            // Am Bild verglichen, denn Android erkennt sein eigenes Ersatzsymbol nicht in jeder Form wieder
+            val robot = pm.defaultActivityIcon
+            val own = sequenceOf(
+                { a.info.getIcon(640) },
+                { launcher.getActivityList(a.pkg, a.info.user).first { it.componentName == a.info.componentName }.getIcon(640) },
+                { pm.getApplicationIcon(a.pkg) },
+            ).firstNotNullOfOrNull { from -> runCatching { from() }.getOrNull()?.takeIf { !samePicture(it, robot) } }
+            appLogo(own ?: robot, a.pkg, a.label, lookOf(a)).asImageBitmap() to (own != null)
+        }
     }
 
     /** Erster Start: Uhr, Kalender und ein Dock mit den Standard-Apps des Handys. */
@@ -524,8 +536,11 @@ class Store(val ctx: Context) {
         override fun onSessionDestroyed() { player = null; readSong() }
     }
 
+    private var seen = -1
     fun start() {
         tick()
+        // Falls Onyx ein Update im Hintergrund nicht mitbekommen hat
+        runCatching { ctx.packageManager.getChangedPackages(maxOf(seen, 0)) }.getOrNull().let { if (it != null && seen >= 0) refreshApps(); seen = it?.sequenceNumber ?: maxOf(seen, 0) }
         ctx.registerReceiver(clockRx, IntentFilter().apply { addAction(Intent.ACTION_TIME_TICK); addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED); addAction(Intent.ACTION_DATE_CHANGED) })
         ctx.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         gear.start()

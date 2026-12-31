@@ -143,7 +143,7 @@ fun IconTile(store: Store, app: AppInfo?, glyph: String?, size: Dp, modifier: Mo
         else {
             val img by produceState(store.cachedIcon(app), app.key, app.stamp, store.iconTick) {
                 // Mitten in einem Update ist das Symbol manchmal noch nicht lesbar, dann etwas später noch einmal
-                for (wait in listOf(0L, 2000L, 6000L)) {
+                for (wait in listOf(0L, 2000L, 6000L, 20000L)) {
                     kotlinx.coroutines.delay(wait)
                     value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store.loadIcon(app) }
                     if (store.iconReady(app)) break
