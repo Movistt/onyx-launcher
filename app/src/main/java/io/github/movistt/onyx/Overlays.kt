@@ -414,15 +414,6 @@ private fun FolderView(ui: Ui, geo: Geo, o: Over.Folder) {
 
 // ---------- Suche
 
-private val SETTINGS = listOf(
-    Triple("WLAN", "wifi internet", Settings.ACTION_WIFI_SETTINGS), Triple("Bluetooth", "kopfhörer koppeln", Settings.ACTION_BLUETOOTH_SETTINGS), Triple("Mobile Daten", "sim netz internet", Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
-    Triple("Flugmodus", "", Settings.ACTION_AIRPLANE_MODE_SETTINGS), Triple("Display", "helligkeit bildschirm dunkel", Settings.ACTION_DISPLAY_SETTINGS), Triple("Ton und Vibration", "lautstärke klingelton", Settings.ACTION_SOUND_SETTINGS),
-    Triple("Akku", "batterie energie", Intent.ACTION_POWER_USAGE_SUMMARY), Triple("Speicher", "platz", Settings.ACTION_INTERNAL_STORAGE_SETTINGS), Triple("Standort", "gps ort", Settings.ACTION_LOCATION_SOURCE_SETTINGS),
-    Triple("Sicherheit", "pin sperre fingerabdruck", Settings.ACTION_SECURITY_SETTINGS), Triple("Apps verwalten", "", Settings.ACTION_APPLICATION_SETTINGS), Triple("Datum und Uhrzeit", "zeit", Settings.ACTION_DATE_SETTINGS),
-    Triple("Sprache", "", Settings.ACTION_LOCALE_SETTINGS), Triple("Tastatur", "eingabe", Settings.ACTION_INPUT_METHOD_SETTINGS), Triple("NFC", "bezahlen", Settings.ACTION_NFC_SETTINGS), Triple("Bedienungshilfen", "barrierefrei", Settings.ACTION_ACCESSIBILITY_SETTINGS),
-    Triple("Telefoninfo", "version android gerät", Settings.ACTION_DEVICE_INFO_SETTINGS), Triple("Einstellungen", "", Settings.ACTION_SETTINGS),
-).map { Term(it.first, it.second.split(' ').filter(String::isNotEmpty)) to it }
-
 /** Die Fläche des App-Menüs. Glas darin misst seine Lage von hier aus, sonst zählte der Weg beim Hochziehen mit. */
 private val LocalBase = compositionLocalOf<() -> LayoutCoordinates?> { { null } }
 
@@ -500,10 +491,10 @@ private fun Search(ui: Ui, finger: Finger, shown: () -> Boolean, seen: () -> Boo
     val hits = found.map { it.second }
     val guess = found.firstOrNull()?.first == 5
     val sum = remember(t) { calc(t) }
-    val sets = remember(t, hits) { if (t.length < 2) emptyList() else SETTINGS.mapNotNull { (x, s) -> x.score(t)?.takeIf { it != 3 && (it < 5 || hits.isEmpty()) }?.let { it to s } }.sortedBy { it.first }.map { it.second }.take(3) }
+    val sets = remember(t, hits) { settingsFor(t, hits.isEmpty()) }
     val tiles = remember(all, store.picks, store.cubeNames, store.cubeOrder, turn) { store.tiles().map { (id, l) -> Part(store.cubeName(id), l, id) } }
     fun back() { q = ""; part = null; focus.clearFocus() }
-    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> { store.teach(t, hits[0].key); ui.launch(hits[0].key) } sets.isNotEmpty() -> ui.leave { ui.act.open(Intent(sets[0].third)) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
+    fun go() { when { sum != null -> {}; hits.isNotEmpty() -> { store.teach(t, hits[0].key); ui.launch(hits[0].key) } sets.isNotEmpty() -> ui.leave { ui.act.setting(sets[0].second) }; t.isNotEmpty() -> ui.leave { ui.act.web(t) } } }
     fun LazyListScope.rows(l: List<AppInfo>, tag: String) = items(l, key = { tag + it.key }) { x -> AppRow(ui, x, onLong = { r -> ui.buzz(); ui.over = Over.Menu(null, x.key, r) }) { r -> if (t.isNotEmpty()) store.teach(t, x.key); ui.launch(x.key, r) } }
     if (part != null || t.isNotEmpty()) BackIf(shown) { back() }
     // Der Platz für die Tastatur wird einmal freigehalten, statt die Liste in jedem Bild ihrer Animation neu auszumessen
@@ -534,7 +525,7 @@ private fun Search(ui: Ui, finger: Finger, shown: () -> Boolean, seen: () -> Boo
                     if (sum != null) item { Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) { Glyph("calculator", 30.dp); Spacer(Modifier.width(16.dp)); T("= $sum", 32.dp, w = 300, system = true) } }
                     if (guess) item { Head("Meintest du?") }
                     rows(hits, "h")
-                    if (sets.isNotEmpty()) { item { Head("Einstellungen") }; items(sets) { s -> Line("gear-six", s.first) { ui.leave { ui.act.open(Intent(s.third)) } } } }
+                    if (sets.isNotEmpty()) { item { Head("Einstellungen") }; items(sets) { s -> Line("gear-six", s.first) { ui.leave { ui.act.setting(s.second) } } } }
                     if (sum == null) item { Head("Web"); Line("globe-simple", "„$t“ im Web suchen") { ui.leave { ui.act.web(t) } } }
                 }
             }

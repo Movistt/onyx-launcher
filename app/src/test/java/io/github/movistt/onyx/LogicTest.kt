@@ -41,6 +41,12 @@ class LogicTest {
         assertEquals(4, s("com.google.android.gm", "Gmail", "e-mail")); assertEquals(4, s("com.paypal.android.p2pmobile", "PayPal", "ueberweisung"))
         assertNull(s("com.zhiliaoapp.musically", "TikTok", "musik")); assertNull(s("com.discord", "Discord", "wecker"))
     }
+    @Test fun einstellungen() {
+        for ((q, name) in listOf("wlan" to "WLAN", "hotspot" to "Hotspot", "nicht stören" to "Nicht stören", "stumm" to "Nicht stören", "dunkelmodus" to "Dunkles Design", "akku" to "Akku", "lautstärke" to "Ton und Vibration", "berechtigungen" to "Datenschutz", "update" to "System-Update"))
+            assertEquals(q, name, settingsFor(q, false).firstOrNull()?.first)
+        assertEquals("Bluetooth", settingsFor("bluetoth", true).first().first); assertTrue(settingsFor("bluetoth", false).isEmpty()); assertTrue(settingsFor("w", true).isEmpty())
+        assertEquals("Jede Seite nur einmal", SETTINGS.size, SETTINGS.map { it.second.second }.toSet().size)
+    }
     @Test fun motivBleibt() {
         assertEquals(1f, hold(0f), 0f); assertEquals(1f, hold(.6f), 0f); assertEquals(0f, hold(1f), 0f)
         assertTrue(hold(.7f) > hold(.8f))

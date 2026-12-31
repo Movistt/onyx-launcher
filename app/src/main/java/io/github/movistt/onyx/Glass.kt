@@ -5,6 +5,7 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.annotation.RequiresApi
@@ -378,5 +379,59 @@ class ClockLens(wall: Wall, private val bend: Bitmap, private val edge: Bitmap, 
         shader.setFloatUniform("grow", grow.x, grow.y)
         paint.shader = shader
         c.drawRect(off.x, off.y, off.x + edge.width, off.y + edge.height, paint)
+    }
+}
+
+/**
+ * Das Licht beim Einstecken: Es kommt unten aus der Ladebuchse und läuft als Welle über den ganzen Start. Kanten von Glas, Uhr und
+ * Symbolen blitzen dabei auf, und alles biegt sich kurz mit. Auf dem Hintergrund bleibt nur ein Hauch davon.
+ */
+private const val SURGE = """
+uniform shader content;
+uniform float2 from;
+uniform float front;
+uniform float power;
+uniform float dp;
+// Zwischen den Bildpunkten weich gemischt, sonst franst Schrift beim Biegen aus
+float4 tap(float2 p) {
+    float2 b = floor(p - 0.5) + 0.5;
+    float2 f = p - b;
+    float2 x = float2(1.0, 0.0);
+    return mix(mix(float4(content.eval(b)), float4(content.eval(b + x)), f.x), mix(float4(content.eval(b + x.yx)), float4(content.eval(b + x.xx)), f.x), f.y);
+}
+half4 main(float2 p) {
+    float2 v = p - from;
+    float l = max(length(v), 1.0);
+    float2 n = v / l;
+    // Vorn steigt das Licht schnell an, hinten läuft es lang aus
+    float x = (l - front) / (l > front ? 46.0 * dp : 150.0 * dp);
+    float b = exp(-3.0 * x * x) * power;
+    if (b < 0.004) return content.eval(p);
+    float2 q = p - n * b * 4.0 * dp;
+    float4 c = tap(q);
+    // Schatten sind halb durchsichtig und sollen dunkel bleiben
+    float solid = smoothstep(0.35, 0.95, c.a);
+    float2 o = n * 1.1 * dp;
+    float edge = abs(smoothstep(0.35, 0.95, float(content.eval(q + o).a)) - smoothstep(0.35, 0.95, float(content.eval(q - o).a)));
+    float light = b * solid * (0.13 + 0.60 * edge);
+    // Ein wenig Rauschen, sonst zeigt der weite Schein auf dunklem Grund Streifen
+    float noise = fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    float glow = max(b * 0.055 + noise / 255.0, 0.0) * (1.0 - c.a);
+    float a = min(c.a + light + glow, 1.0);
+    return half4(half3(min(c.rgb + light + glow, float3(a))), half(a));
+}
+"""
+
+@RequiresApi(33)
+class Surge {
+    private val shader = RuntimeShader(SURGE)
+    /** t läuft gleichmäßig von 0 bis 1. */
+    fun at(t: Float, w: Float, h: Float, dp: Float): RenderEffect {
+        val far = kotlin.math.hypot(w / 2, h) + 380 * dp
+        shader.setFloatUniform("from", w / 2, h)
+        shader.setFloatUniform("front", far * (1 - Math.pow(1.0 - t, 1.6).toFloat()))
+        shader.setFloatUniform("power", (t / .12f).coerceAtMost(1f) * ((1 - t) / .3f).coerceAtMost(1f))
+        shader.setFloatUniform("dp", dp)
+        return RenderEffect.createRuntimeShaderEffect(shader, "content")
     }
 }

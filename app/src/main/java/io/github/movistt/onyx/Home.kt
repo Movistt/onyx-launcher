@@ -3,6 +3,7 @@ package io.github.movistt.onyx
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.foundation.Image
@@ -219,6 +220,14 @@ fun HomeScreen(ui: Ui) {
         fun sunk(lag: Float) = ((1 - show()) * 1.36f - lag).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
         val depth = geo.H - geo.dockY + 24 * geo.dp
 
+        // Beim Einstecken läuft Licht über den Start. Ging das Handy dabei gerade erst an oder lag eine App davor, sobald er wieder da ist
+        val surge = remember { Animatable(0f) }
+        val light = remember { if (android.os.Build.VERSION.SDK_INT >= 33) Surge() else null }
+        LaunchedEffect(Unit) {
+            var seen = store.plugs
+            snapshotFlow { if (ui.near == 1f) store.plugs else null }.collectLatest { surge.snapTo(0f); if (it != null && it != seen) { seen = it; surge.animateTo(1f, tween(2200, easing = LinearEasing)) } }
+        }
+
         // ---------- Startbildschirm
         Box(
             Modifier.fillMaxSize()
@@ -249,7 +258,9 @@ fun HomeScreen(ui: Ui) {
                 if (up > 0f) (if (far > .5f) b ?: a else a)?.let { w -> soft.alpha = (up * 255).roundToInt(); drawContext.canvas.nativeCanvas.drawBitmap(w.blur, null, android.graphics.Rect(0, 0, full.width, full.height), soft) }
             }
             // Erst geht der Start, dann kommt das Menü, damit nie beides übereinander steht
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = ui.near * (1 - ui.fog.value) * (1 - ui.rise / .4f).coerceAtLeast(0f); scaleX = ui.zoom; scaleY = ui.zoom; if (ui.rise > 0f || ui.near < 1f) compositingStrategy = CompositingStrategy.Offscreen }) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = ui.near * (1 - ui.fog.value) * (1 - ui.rise / .4f).coerceAtLeast(0f); scaleX = ui.zoom; scaleY = ui.zoom
+                renderEffect = if (light != null && surge.value > 0f && surge.value < 1f) light.at(surge.value, size.width, size.height, geo.dp).asComposeRenderEffect() else null
+                if (ui.rise > 0f || ui.near < 1f) compositingStrategy = CompositingStrategy.Offscreen }) {
                 val twins = remember(store.items, store.apps) { store.items.twins(store::same) }
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, userScrollEnabled = !lock) { p ->
                     // Wo die Seite wirklich liegt, in ganzen Bildpunkten. Nur so steht still, was beim Wischen stehen bleiben soll

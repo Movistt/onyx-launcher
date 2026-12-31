@@ -1,6 +1,8 @@
 package io.github.movistt.onyx
 
 import java.text.Normalizer
+import android.content.Intent
+import android.provider.Settings
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -121,6 +123,26 @@ fun newer(a: String, b: String): Boolean {
     for (i in 0 until maxOf(x.size, y.size)) { val d = (x.getOrNull(i) ?: 0) - (y.getOrNull(i) ?: 0); if (d != 0) return d > 0 }
     return false
 }
+
+/** Seiten der Android-Einstellungen: Name, weitere Suchwörter, Aufruf. Aufrufe als Text gibt es in Android, sie stehen nur nicht in der öffentlichen Liste. */
+val SETTINGS = listOf(
+    Triple("WLAN", "wifi internet", Settings.ACTION_WIFI_SETTINGS), Triple("Bluetooth", "kopfhörer koppeln", Settings.ACTION_BLUETOOTH_SETTINGS), Triple("Mobile Daten", "sim netz internet", Settings.ACTION_NETWORK_OPERATOR_SETTINGS),
+    Triple("Hotspot", "tethering teilen", "android.settings.TETHER_SETTINGS"), Triple("Datenverbrauch", "datenvolumen gigabyte", Settings.ACTION_DATA_USAGE_SETTINGS), Triple("VPN", "", Settings.ACTION_VPN_SETTINGS),
+    Triple("Flugmodus", "", Settings.ACTION_AIRPLANE_MODE_SETTINGS), Triple("Bildschirm übertragen", "spiegeln cast fernseher chromecast", Settings.ACTION_CAST_SETTINGS),
+    Triple("Display", "helligkeit bildschirm", Settings.ACTION_DISPLAY_SETTINGS), Triple("Dunkles Design", "dunkelmodus darkmode nachtmodus", "android.settings.DARK_THEME_SETTINGS"), Triple("Nachtlicht", "blaulicht augen", Settings.ACTION_NIGHT_DISPLAY_SETTINGS),
+    Triple("Automatisch drehen", "bildschirmdrehung rotation querformat", Settings.ACTION_AUTO_ROTATE_SETTINGS), Triple("Sperrbildschirm", "always aod", "android.settings.LOCK_SCREEN_SETTINGS"), Triple("Bildschirmschoner", "", Settings.ACTION_DREAM_SETTINGS),
+    Triple("Ton und Vibration", "lautstärke klingelton", Settings.ACTION_SOUND_SETTINGS), Triple("Nicht stören", "ruhe stumm lautlos fokus", "android.settings.ZEN_MODE_SETTINGS"), Triple("Benachrichtigungen", "mitteilungen", "android.settings.NOTIFICATION_SETTINGS"),
+    Triple("Akku", "batterie energie", Intent.ACTION_POWER_USAGE_SUMMARY), Triple("Energiesparmodus", "stromsparen akku batterie", Settings.ACTION_BATTERY_SAVER_SETTINGS), Triple("Speicher", "platz", Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+    Triple("Standort", "gps ort", Settings.ACTION_LOCATION_SOURCE_SETTINGS), Triple("Sicherheit", "pin sperre fingerabdruck gesicht", Settings.ACTION_SECURITY_SETTINGS), Triple("Datenschutz", "berechtigungen privatsphäre", Settings.ACTION_PRIVACY_SETTINGS),
+    Triple("Apps verwalten", "", Settings.ACTION_APPLICATION_SETTINGS), Triple("Standard-Apps", "browser", Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), Triple("Konten", "account synchronisieren", Settings.ACTION_SYNC_SETTINGS),
+    Triple("Datum und Uhrzeit", "zeit", Settings.ACTION_DATE_SETTINGS), Triple("Sprache", "", Settings.ACTION_LOCALE_SETTINGS), Triple("Tastatur", "eingabe", Settings.ACTION_INPUT_METHOD_SETTINGS), Triple("NFC", "bezahlen", Settings.ACTION_NFC_SETTINGS),
+    Triple("Bedienungshilfen", "barrierefrei", Settings.ACTION_ACCESSIBILITY_SETTINGS), Triple("System-Update", "aktualisieren softwareupdate", "android.settings.SYSTEM_UPDATE_SETTINGS"), Triple("Entwickleroptionen", "debugging", Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+    Triple("Telefoninfo", "version android gerät", Settings.ACTION_DEVICE_INFO_SETTINGS), Triple("Einstellungen", "", Settings.ACTION_SETTINGS),
+).map { (name, more, action) -> Term(name, more.split(' ').filter(String::isNotEmpty)) to (name to action) }
+
+/** Die besten drei Seiten zu einer Suche. alone: Es passt keine App, dann zählen auch Tippfehler. */
+fun settingsFor(q: String, alone: Boolean): List<Pair<String, String>> = if (q.length < 2) emptyList() else
+    SETTINGS.mapNotNull { (x, s) -> x.score(q)?.takeIf { it != 3 && (it < 5 || alone) }?.let { it to s } }.sortedBy { it.first }.map { it.second }.take(3)
 
 /** Rechnet einfache Ausdrücke wie „12*8+1,5“. Gibt null zurück, wenn es keine Rechnung ist. */
 fun calc(input: String): String? {

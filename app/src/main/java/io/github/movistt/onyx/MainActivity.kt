@@ -113,12 +113,14 @@ class MainActivity : ComponentActivity() {
 
     private fun fog(): Bundle = ActivityOptions.makeCustomAnimation(this, R.anim.fog_in, R.anim.fog_out).toBundle()
     fun open(i: Intent): Boolean = try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), fog()); true } catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false }
+    /** Nicht jedes Handy kennt jede Seite der Einstellungen. Dann öffnen sich wenigstens die Einstellungen selbst. */
+    fun setting(action: String) = open(Intent(action)) || open(Intent(Settings.ACTION_SETTINGS))
     fun openApp(a: AppInfo, from: Rect?): Boolean = try {
         store.launcher.startMainActivity(a.info.componentName, a.info.user, from?.let { android.graphics.Rect(it.left.toInt(), it.top.toInt(), it.right.toInt(), it.bottom.toInt()) }, fog()); true
     } catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false } catch (_: IllegalStateException) { false }
     fun openClock() = open(Intent(AlarmClock.ACTION_SHOW_ALARMS)) || byGlyph("clock")
     fun openCalendar() = open(Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI.buildUpon().appendPath("time").appendPath(System.currentTimeMillis().toString()).build())) || byGlyph("calendar-dots")
-    fun openBattery() = open(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) || open(Intent(Settings.ACTION_SETTINGS))
+    fun openBattery() = setting(Intent.ACTION_POWER_USAGE_SUMMARY)
     private fun byGlyph(g: String) = store.apps.firstOrNull { glyphFor(it.pkg, it.label) == g }?.let { openApp(it, null) } ?: false
     fun web(q: String) = open(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager_QUERY, q)) || open(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))
     fun appInfo(a: AppInfo) = runCatching { store.launcher.startAppDetailsActivity(a.info.componentName, a.info.user, null, null) }.isSuccess

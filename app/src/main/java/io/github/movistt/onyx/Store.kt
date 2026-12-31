@@ -170,6 +170,9 @@ class Store(val ctx: Context) {
     var now by mutableStateOf(Calendar.getInstance()); private set
     var battery by mutableIntStateOf(100); private set
     var charging by mutableStateOf(false); private set
+    /** Zählt, wie oft das Handy ans Ladegerät kam, seit Onyx läuft. Hing es beim ersten Blick schon daran, zählt das nicht. */
+    var plugs by mutableIntStateOf(0); private set
+    private var charge: Boolean? = null
     var alarm by mutableStateOf<String?>(null); private set
     var city by mutableStateOf(prefs.getString("city", null)?.let { JSONObject(it) }?.let { City(it.getString("name"), "", it.getDouble("lat"), it.getDouble("lon")) }); private set
     var weather by mutableStateOf(prefs.getString("weather", null)?.let { JSONObject(it) }?.let { Weather(it.getInt("t"), it.getInt("c"), it.getBoolean("d"), it.getInt("max"), it.getInt("min"), it.getLong("at")) }); private set
@@ -527,6 +530,8 @@ class Store(val ctx: Context) {
             val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
             battery = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 100) * 100 / scale
             charging = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            if (charging && charge == false) plugs++
+            charge = charging
         }
     }
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { pick(it) }
